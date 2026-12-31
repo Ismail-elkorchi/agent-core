@@ -136,3 +136,83 @@ function schemaHasDefault(value: unknown, root: unknown): boolean {
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
+
+
+/** Remove presentation-only metadata and deduplicate local definitions for model-facing schemas. */
+export function compactToolJsonSchema(schema: JsonObject): JsonObject {
+  const clone = (node: JsonValue): JsonValue => {
+    if (Array.isArray(node)) return node.map(clone);
+    if (node === null || typeof node !== 'object') return node;
+    const output: Record<string, JsonValue> = {};
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'readOnly') continue;
+      if (key === 'maximum' && value === Number.MAX_SAFE_INTEGER) continue;
+      output[key] = clone(value);
+    }
+    return output;
+  };
+  const rootValue = clone(schema);
+  const root = rootValue as Record<string, JsonValue>;
+  const definitionRecord = root.$defs;
+  if (definitionRecord === undefined || definitionRecord === null || typeof definitionRecord !== 'object' || Array.isArray(definitionRecord))
+    return parseJsonObject(rootValue, limits);
+  delete root.$defs;
+  const definitions = definitionRecord as Record<string, JsonValue>;
+  const alias = new Map<string, string>();
+  const canonicalByContent = new Map<string, string>();
+  for (const [name, definition] of Object.entries(definitions)) {
+    const key = JSON.stringify(definition);
+    const canonical = canonicalByContent.get(key) ?? name;
+    if (!canonicalByContent.has(key)) canonicalByContent.set(key, name);
+    alias.set(name, canonical);
+  }
+  const pointerTarget = (value: JsonValue): string | undefined => {
+    if (typeof value !== 'string' || !value.startsWith('#/$defs/')) return undefined;
+    return value.slice('#/$defs/'.length).replaceAll('~1', '/').replaceAll('~0', '~');
+  };
+  const used = new Set<string>();
+  const scan = (node: JsonValue, seen: Set<string>): void => {
+    if (Array.isArray(node)) {
+      for (const item of node as JsonValue[]) scan(item, seen);
+      return;
+    }
+    if (node === null || typeof node !== 'object') return;
+    for (const [key, value] of Object.entries(node)) {
+      if (key === '$ref') {
+        const target = pointerTarget(value);
+        const canonical = target === undefined ? undefined : alias.get(target) ?? target;
+        if (canonical === undefined || seen.has(canonical)) continue;
+        seen.add(canonical);
+        const definition = definitions[target ?? canonical] ?? definitions[canonical];
+        if (definition !== undefined) {
+          used.add(canonical);
+          scan(definition, seen);
+        }
+      } else scan(value, seen);
+    }
+  };
+  scan(rootValue, new Set());
+  const names = new Map<string, string>();
+  let index = 0;
+  for (const name of Object.keys(definitions))
+    if (alias.get(name) === name && used.has(name)) names.set(name, `d${String(index++)}`);
+  const rewrite = (node: JsonValue): JsonValue => {
+    if (Array.isArray(node)) return node.map(rewrite);
+    if (node === null || typeof node !== 'object') return node;
+    const output: Record<string, JsonValue> = {};
+    for (const [key, value] of Object.entries(node)) {
+      if (key === '$ref') {
+        const target = pointerTarget(value);
+        const canonical = target === undefined ? undefined : alias.get(target) ?? target;
+        const short = canonical === undefined ? undefined : names.get(canonical);
+        output[key] = short === undefined ? value : `#/$defs/${short}`;
+      } else output[key] = rewrite(value);
+    }
+    return output;
+  };
+  const result = rewrite(rootValue) as Record<string, JsonValue>;
+  const nextDefinitions: Record<string, JsonValue> = {};
+  for (const [name, short] of names) nextDefinitions[short] = rewrite(definitions[name] as JsonValue);
+  if (Object.keys(nextDefinitions).length > 0) result.$defs = nextDefinitions;
+  return parseJsonObject(result, limits);
+}

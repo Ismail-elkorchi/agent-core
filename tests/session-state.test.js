@@ -54,7 +54,7 @@ test('normal inference supplies selected view and exact request attribution to t
               {
                 type: 'function',
                 id: 'update',
-                name: 'context_save_and_activate',
+                name: 'context_transition',
                 input: { kind: 'json', value: { operations: [{ kind: 'create', text: 'Purpose and scoped feedback' }], reason: 'Useful understanding' } }
               }
             ]

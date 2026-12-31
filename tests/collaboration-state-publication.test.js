@@ -17,15 +17,15 @@ import { collaborationProvider, deferred } from './fixtures/collaboration-provid
 const binding={schemaId:'tests/collaboration-state-publication',schemaVersion:1,subject:{}};
 const text='Preserve this exact model-authored interpretation.';
 
-async function fixture(t,kind,role,tool,pause=false) {
+async function fixture(t,kind,role,mode,pause=false) {
   const directory=kind==='jsonl'?await mkdtemp(path.join(tmpdir(),'collaboration-state-')):undefined;
   const sessions=directory?new JsonlSessionRepository(directory):new InMemorySessionRepository();
   const root=await sessions.create({id:'supervisor',binding});
   const artifacts=new InMemoryArtifactRepository(),events=new InMemoryEventRepository(agentEventCodec);
   const runs=new AgentRunCoordinator(events,artifacts);
   const provider=collaborationProvider([{
-    content:'',terminationReason:'tool_calls',toolCalls:[{id:'save-understanding',type:'function',name:tool,
-      input:{kind:'json',value:{operations:[{kind:'create',text}],...(tool==='context_save_and_activate'?{reason:'Retain the interpretation.'}:{})}}}]
+    content:'',terminationReason:'tool_calls',toolCalls:[{id:'save-understanding',type:'function',name:'context_transition',
+      input:{kind:'json',value:{reason:'Retain the interpretation.',...(mode==='saveOnly'?{saveOnly:true}:{}),operations:[{kind:'create',text}]}}}]
   },{}]);
   provider.profile.capabilities.protocol=conservativeProtocolCapabilities('fixture://state-publication',{
     roles:['system','developer','user','assistant'],contextReset:'fresh_request'
@@ -34,7 +34,7 @@ async function fixture(t,kind,role,tool,pause=false) {
   const contexts=new Map(),agents=new Map(),completions=new Map();
   const entered=deferred(),release=deferred();
   if(!pause)release.resolve();
-  const method=tool==='context_save_and_activate'?'commitContextTransition':'saveSessionState';
+  const method=mode==='saveOnly'?'saveSessionState':'commitContextTransition';
   const original=sessions[method].bind(sessions);
   t.mock.method(sessions,method,async(session,input,options={})=>original(session,input,{
     ...options,...(options.withOwnership?{withOwnership:async publish=>{
@@ -98,19 +98,19 @@ async function fixture(t,kind,role,tool,pause=false) {
     }};
 }
 
-for(const kind of ['memory','jsonl'])for(const role of ['root','child'])for(const tool of ['context_state_save','context_save_and_activate']){
-  test(`${kind}: activated ${role} publishes ${tool} through the canonical ownership boundary`,async t=>{
-    const f=await fixture(t,kind,role,tool),execution=await f.run();
+for(const kind of ['memory','jsonl'])for(const role of ['root','child'])for(const mode of ['saveOnly','activate']){
+  test(`${kind}: activated ${role} publishes ${mode} through the canonical ownership boundary`,async t=>{
+    const f=await fixture(t,kind,role,mode),execution=await f.run();
     const result=await execution.completion;
     assert.equal(result.terminal?.executionStatus,'completed',JSON.stringify(result));
     const context=f.contexts.get(execution.sessionId),stored=await context.listSessionState();
     assert.equal(stored.items.length,1);
     assert.equal((await context.readSessionState({itemId:stored.items[0].itemId,revisionId:stored.items[0].revisionId})).text,text);
-    assert.equal((await context.sessionState()).items.length,tool==='context_save_and_activate'?1:0);
+    assert.equal((await context.sessionState()).items.length,mode==='activate'?1:0);
     assert.equal(f.provider.requests.length,2);
   });
-  test(`${kind}: correction fences pending ${role} ${tool} publication without retaining the session queue`,async t=>{
-    const f=await fixture(t,kind,role,tool,true),execution=await f.run();
+  test(`${kind}: correction fences pending ${role} ${mode} publication without retaining the session queue`,async t=>{
+    const f=await fixture(t,kind,role,mode,true),execution=await f.run();
     await f.entered.promise;
     // This admission must finish while publication is waiting for its outer guard.
     // Holding the session queue before acquiring authority makes this a lock cycle.

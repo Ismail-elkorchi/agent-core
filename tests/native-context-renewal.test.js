@@ -45,7 +45,7 @@ async function fixture(t, { reset = 'fresh_request', automatic = false, pressure
         ...(explicitRenewal ? { operations: [{ kind: 'create', text: 'Model interpretation retained explicitly.' }], sessionState: [] } : {}) };
       return Response.json({ type: 'message', id: `message-${calls.length}`, role: 'assistant', model: profile.id,
         content: [{ type: 'thinking', thinking: 'Reasoning display', signature: `thinking-signature-${calls.length}` },
-          ...(transition ? [{ type: 'tool_use', id: `renew-${calls.length}`, name: transitionInput.operations ? 'context_save_and_activate' : 'context_transition',
+          ...(transition ? [{ type: 'tool_use', id: `renew-${calls.length}`, name: transitionInput.operations ? 'context_transition' : 'context_transition',
             input: transitionInput }]
             : [{ type: 'text', text: 'Answered.' }])],
         stop_reason: transition ? 'tool_use' : 'end_turn', usage: { input_tokens: 20, output_tokens: 10 } });

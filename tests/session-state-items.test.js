@@ -190,7 +190,7 @@ test('save-and-activate tool replaces touched selections and removes deleted ite
   let scheduled;
   f.context.bindRuntime({ origin: async () => ({ inference: f.batch('origin', []).inference, capturedHistoryCut: cut }),
     schedule: async request => { scheduled = request; return { requestId: 'pending' }; } });
-  const tool = f.context.toolDefinitions().find(tool => tool.name === 'context_save_and_activate');
+  const tool = f.context.toolDefinitions().find(tool => tool.name === 'context_transition');
   const invocation = { runId: 'run', turnId: 'turn', requestAttempt: 1, toolBatchId: 'batch', callIndex: 0, toolAttempt: 1 };
   const decoded = tool.decodeInput({ kind: 'json', value: { reason: 'Revise and remove selected understanding', operations: [
     { kind: 'replace', itemId: refs[0].itemId, expectedRevisionId: refs[0].revisionId, text: 'new a' },
@@ -340,8 +340,8 @@ test('state refusal details identify the conditional conflict and exact limit', 
   const cut = await f.history.capture();
   f.context.bindRuntime({ origin: async () => ({ inference: f.batch('origin', []).inference, capturedHistoryCut: cut }),
     schedule: async () => { throw new Error('Saving cannot schedule a view.'); } });
-  const observation = await invokeToolCall(jsonToolCall('context_state_save', { operations: [{ kind: 'replace',
-    itemId: ref.itemId, expectedRevisionId: ref.revisionId, text: 'stale via tool' }] }, 'stale-tool'), f.context.toolDefinitions(),
+  const observation = await invokeToolCall(jsonToolCall('context_transition', { reason: 'Attempt a stale state save', saveOnly: true,
+    operations: [{ kind: 'replace', itemId: ref.itemId, expectedRevisionId: ref.revisionId, text: 'stale via tool' }] }, 'stale-tool'), f.context.toolDefinitions(),
   { policy: { allowedRisks: ['read', 'write'] }, invocation: { runId: 'run', turnId: 'turn', requestAttempt: 1,
     toolBatchId: 'diagnostic-batch', callIndex: 0, toolAttempt: 1 } });
   assert.equal(observation.kind, 'failure');
@@ -360,7 +360,7 @@ test('denied atomic edits neither read item bodies nor stage new artifacts durin
   const store = f.artifacts.storeProtected.bind(f.artifacts);
   f.artifacts.readVerified = async ref => { reads++; return read(ref); };
   f.artifacts.storeProtected = async input => { writes++; return store(input); };
-  const observation = await invokeToolCall(jsonToolCall('context_save_and_activate', {
+  const observation = await invokeToolCall(jsonToolCall('context_transition', {
     reason: 'An edit requires state read access', operations: [{ kind: 'edit', itemId: ref.itemId,
       expectedRevisionId: ref.revisionId, edits: [{ offset: 0, bytes: 8, text: 'changed' }] }]
   }, 'denied-edit'), f.context.toolDefinitions(), { policy: { allowedRisks: ['write'] },

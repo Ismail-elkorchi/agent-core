@@ -192,7 +192,7 @@ test('model selection uses invocation identity and retains its own complete tool
             {
               type: 'function',
               id: 'renew-call',
-              name: 'context_save_and_activate',
+              name: 'context_transition',
               input: { kind: 'json', value: { reason: 'Keep the current purpose', operations: createStateOperations('Current accepted task remains active.') } }
             }
           ]
@@ -546,7 +546,7 @@ test('a model-selected fresh context keeps parallel observations and commits sta
     return ++turn === 1 ? {
       provider: 'fixture', model: 'context', content: '', terminationReason: 'tool_calls',
       toolCalls: [
-        { id: 'context-call', name: 'context_save_and_activate', type: 'function', input: { kind: 'json', value: {
+        { id: 'context-call', name: 'context_transition', type: 'function', input: { kind: 'json', value: {
           reason: 'Continue with selected originals', renewal: true, retain: [], operations: createStateOperations('Use original evidence.')
         } } },
         { id: 'fact-call', name: 'read_fact', type: 'function', input: { kind: 'json', value: {} } }
@@ -780,7 +780,7 @@ for (const capacity of [32000, 16000]) {
         f.requests.push(request);
         if (f.requests.length === 1) return {
           provider: 'fixture', model: 'context', content: '', terminationReason: 'tool_calls',
-          toolCalls: [{ id: 'state', type: 'function', name: 'context_save_and_activate', input: { kind: 'json',
+          toolCalls: [{ id: 'state', type: 'function', name: 'context_transition', input: { kind: 'json',
             value: { reason: 'Consolidate useful understanding', operations: createStateOperations(body), ...(combined ? { retain: [] } : {}) } } }]
         };
         const live = await f.context.sessionState();
@@ -850,7 +850,7 @@ for (const lostReceipt of ['request', 'publication', 'completion_prewrite', 'com
       f.requests.push(request);
       return f.requests.length === 1
         ? { provider: 'fixture', model: 'context', content: '', terminationReason: 'tool_calls',
-            toolCalls: [{ id: 'state', name: 'context_save_and_activate', type: 'function', input: { kind: 'json',
+            toolCalls: [{ id: 'state', name: 'context_transition', type: 'function', input: { kind: 'json',
               value: { reason: 'Remember constraints', operations: createStateOperations('Keep exact original requirements.') } } }] }
         : { provider: 'fixture', model: 'context', content: 'Done.', terminationReason: 'stop' };
     };
@@ -877,7 +877,7 @@ test('state activation and explicit clear append once while unchanged exact sele
     const selected = (await f.context.sessionState()).items.map(({ itemId, revisionId }) => ({ itemId, revisionId }));
     return index < 3
       ? { provider: 'fixture', model: 'context', content: '', terminationReason: 'tool_calls',
-          toolCalls: [{ id: `state-${index}`, name: index === 0 ? 'context_save_and_activate' : 'context_transition',
+          toolCalls: [{ id: `state-${index}`, name: index === 0 ? 'context_transition' : 'context_transition',
             type: 'function', input: { kind: 'json', value: {
               reason: 'Select exact understanding only while applicable',
               ...(index === 0 ? { operations: [{ kind: 'create', text: 'Scoped understanding.' }] }
@@ -978,7 +978,7 @@ function answerWithStateThenFinish(f) {
     f.requests.push(request);
     return f.requests.length === 1
       ? { provider: 'fixture', model: 'context', content: '', terminationReason: 'tool_calls',
-          toolCalls: [{ id: 'state', name: 'context_save_and_activate', type: 'function', input: { kind: 'json',
+          toolCalls: [{ id: 'state', name: 'context_transition', type: 'function', input: { kind: 'json',
             value: { reason: 'Preserve useful understanding', operations: createStateOperations('Accepted durable interpretation.') } } }] }
       : { provider: 'fixture', model: 'context', content: 'Done.', terminationReason: 'stop' };
   };
@@ -1118,7 +1118,7 @@ test('state publication with active historical excerpts uses fresh when no bound
     f.requests.push(request);
     return ++turns === 1
       ? { provider: 'fixture', model: 'context', content: '', terminationReason: 'tool_calls',
-          toolCalls: [{ id: 'excerpt-state', name: 'context_save_and_activate', type: 'function', input: { kind: 'json',
+          toolCalls: [{ id: 'excerpt-state', name: 'context_transition', type: 'function', input: { kind: 'json',
             value: { reason: 'Replace interpretation while retaining evidence', operations: createStateOperations('Interpretation based on exact evidence.') } } }] }
       : { provider: 'fixture', model: 'context', content: 'Done.', terminationReason: 'stop' };
   };
@@ -1148,7 +1148,7 @@ test('append and no-op preserve the actual provider session while explicit renew
         const turn = requests.length;
         if (turn <= 3) return {
           provider: 'fixture', model: 'context', content: '', terminationReason: 'tool_calls',
-          toolCalls: [{ id: `session-state-${turn}`, name: turn === 1 ? 'context_save_and_activate' : 'context_transition', type: 'function', input: { kind: 'json',
+          toolCalls: [{ id: `session-state-${turn}`, name: turn === 1 ? 'context_transition' : 'context_transition', type: 'function', input: { kind: 'json',
             value: { reason: 'Maintain interpretation without unnecessary transport replacement',
               ...(turn === 1 ? { operations: [{ kind: 'create', text: 'Stable interpretation.' }] }
                 : { sessionState: (await f.context.sessionState()).items.map(({ itemId, revisionId }) => ({ itemId, revisionId })) }),
@@ -1194,7 +1194,7 @@ for (const invalidAccounting of ['unknown_reasoning', 'output_only_limit']) {
       f.requests.push(request);
       return f.requests.length === 1
         ? { provider: 'fixture', model: 'context', content: '', terminationReason: 'tool_calls',
-            toolCalls: [{ id: 'invalid-accounting-state', name: 'context_save_and_activate', type: 'function', input: { kind: 'json',
+            toolCalls: [{ id: 'invalid-accounting-state', name: 'context_transition', type: 'function', input: { kind: 'json',
               value: { reason: 'Attempt an ordinary state append', operations: createStateOperations(interpretation) } } }] }
         : { provider: 'fixture', model: 'context', content: 'Kept the original admitted context.', terminationReason: 'stop' };
     };
@@ -1326,7 +1326,7 @@ for (const code of ['session_state_conflict', 'session_state_limit']) {
       }
       return turn <= 2
         ? { provider: 'fixture', model: 'context', content: '', terminationReason: 'tool_calls',
-            toolCalls: [{ id: `deferred-${turn}`, type: 'function', name: 'context_save_and_activate',
+            toolCalls: [{ id: `deferred-${turn}`, type: 'function', name: 'context_transition',
               input: { kind: 'json', value: { reason: 'Keep useful interpretation.',
                 operations: [{ kind: 'create', text: turn === 1 ? 'Committed interpretation.' : 'Rejected interpretation.' }] } } }] }
         : { provider: 'fixture', model: 'context', content: 'Kept the prior view.', terminationReason: 'stop' };
@@ -1368,7 +1368,7 @@ test('admitted transition candidate rejected before publication does not replace
   f.provider.complete = async request => {
     f.requests.push(request);
     if (++turns === 1) return { provider: 'fixture', model: 'context', content: '', terminationReason: 'tool_calls',
-      toolCalls: [{ id: 'candidate', type: 'function', name: 'context_save_and_activate', input: { kind: 'json',
+      toolCalls: [{ id: 'candidate', type: 'function', name: 'context_transition', input: { kind: 'json',
         value: { reason: 'Stage an interpretation.', operations: [{ kind: 'create', text: 'Rejected candidate.' }] } } }] };
     return { provider: 'fixture', model: 'context', content: 'Preserved the committed view.', terminationReason: 'stop' };
   };

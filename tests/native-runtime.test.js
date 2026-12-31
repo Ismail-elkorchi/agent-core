@@ -569,13 +569,13 @@ for (const publication of ['normal', 'lost_receipt', 'rejected', 'append_noop_fr
           const id = publication === 'append_noop_fresh' ? `continuation-${frames.length}` : full ? `r${fullRequests}` : `ack${fullRequests}`;
           const ordinaryOutput = !full || fullRequests === 3 || (publication === 'rejected' && fullRequests > 1)
             ? message(full ? 'Finished.' : 'Selection requested.')
-            : [{ ...call(id + '-state', 'context_save_and_activate'), arguments: JSON.stringify({
+            : [{ ...call(id + '-state', 'context_transition'), arguments: JSON.stringify({
               reason: 'Revise useful understanding.', renewal: true,
               operations: stateOperations(fullRequests === 1 ? body1 : body2)
             }) }];
           const output = publication !== 'append_noop_fresh' ? ordinaryOutput
             : full && fullRequests <= 4
-              ? [{ ...call(id + '-state', [2, 4].includes(fullRequests) ? 'context_transition' : 'context_save_and_activate'), arguments: JSON.stringify({
+              ? [{ ...call(id + '-state', [2, 4].includes(fullRequests) ? 'context_transition' : 'context_transition'), arguments: JSON.stringify({
                   reason: 'Preserve transport until deliberate renewal.',
                   ...([2, 4].includes(fullRequests) ? {} : { operations: stateOperations(fullRequests === 1 ? body1 : body2) }),
                   ...(fullRequests === 4 ? { renewal: true } : {})
@@ -901,7 +901,7 @@ for (const publication of ['normal', 'lost_receipt', 'rejected']) {
         frames.push(body);
         if (body.type === 'response.steer') {
           ws.feed({ type: 'response.steer.accepted', steer: { id: 'state-steer', previous_response_id: 'r1' } },
-            { type: 'response.completed', response: response('r1', [{ ...call('state-call', 'context_save_and_activate'),
+            { type: 'response.completed', response: response('r1', [{ ...call('state-call', 'context_transition'),
               arguments: JSON.stringify({ reason: 'Remember the corrected understanding.', renewal: true, operations: [{ kind: 'create', text }] }) }]) });
         } else if (!body.previous_response_id && frames.length === 1) {
           ws.feed({ type: 'response.created', response: { id: 'r1' } },

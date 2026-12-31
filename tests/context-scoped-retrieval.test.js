@@ -219,10 +219,10 @@ test('transactional save and pre-schedule activation rejection are explicit know
     schedule: async () => assert.fail('Rejected staged state must not schedule activation') });
   const tools = f.context.toolDefinitions();
   const invocation = { runId: 'test-run', turnId: 'turn', requestAttempt: 1, toolBatchId: 'batch', callIndex: 0, toolAttempt: 1 };
-  for (const name of ['context_state_save', 'context_save_and_activate']) {
-    const args = { operations: [{ kind: 'replace', itemId: ref.itemId, expectedRevisionId: 'not-current', text: 'Stale change' }],
-      ...(name.endsWith('activate') ? { reason: 'Attempt stale replacement' } : {}) };
-    const observed = await invokeToolCall(jsonToolCall(name, args, name), tools, { invocation, policy: { allowedRisks: ['read', 'write'] } });
+  for (const [id, saveOnly] of [['save-only', true], ['activate', false]]) {
+    const args = { reason: 'Attempt stale replacement', ...(saveOnly ? { saveOnly: true } : {}),
+      operations: [{ kind: 'replace', itemId: ref.itemId, expectedRevisionId: 'not-current', text: 'Stale change' }] };
+    const observed = await invokeToolCall(jsonToolCall('context_transition', args, id), tools, { invocation, policy: { allowedRisks: ['read', 'write'] } });
     assert.equal(observed.kind, 'failure');
     assert.equal(observed.execution.state, 'not_started');
     assert.match(observed.summary, /revision|conflict|changed/i);

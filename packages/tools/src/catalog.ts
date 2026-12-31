@@ -2,7 +2,7 @@ import { parseJsonObject, type JsonObject } from '@agent-core/json';
 import { hashJson, PersistenceConflictError } from '@agent-core/persistence';
 import type { CompiledToolDefinition } from './core/compiled.js';
 import { toolDefinitionHash } from './core/contract.js';
-import { abortableToolBoundary } from './core/context.js';
+import { abortableToolBoundary, ToolInputError } from './core/context.js';
 import { ToolRegistry } from './core/registry.js';
 
 /** Exact source and authority binding. Neither discovery nor loading grants invocation authority. */
@@ -140,6 +140,39 @@ export function parseToolCatalogSelection(value: unknown): ToolCatalogSelection 
   const selection = captureToolCatalogSelection(record.references.map(parseToolReference));
   if (selection.revision !== record.revision) throw new Error('Loaded tool selection revision mismatch.');
   return selection;
+}
+
+/** Static catalog source over an already compiled inventory; discovery never grants authority. */
+export function createToolCatalogSource(input: {
+  readonly sourceId: string;
+  readonly bindingRevision: string;
+  readonly tools: readonly CompiledToolDefinition[];
+}): ToolCatalogSource {
+  const sourceId = identifier(input.sourceId, 'sourceId');
+  const bindingRevision = identifier(input.bindingRevision, 'bindingRevision');
+  const owned = Object.freeze([...input.tools]);
+  const snapshot = captureToolSourceSnapshot({ sourceId, bindingRevision,
+    tools: owned.map(tool => describeCatalogTool({ sourceId, bindingRevision, toolId: tool.name, tool })) });
+  return Object.freeze({
+    id: sourceId,
+    snapshot(signal?: AbortSignal) {
+      return Promise.resolve().then(() => {
+        signal?.throwIfAborted();
+        return snapshot;
+      });
+    },
+    load(reference: ToolReference, signal?: AbortSignal) {
+      return Promise.resolve().then(() => {
+        signal?.throwIfAborted();
+        const descriptor = snapshot.tools.find(tool => tool.reference.toolId === reference.toolId);
+        if (!descriptor || hashJson(descriptor.reference) !== hashJson(reference))
+          throw new ToolInputError('Exact tool reference belongs to a different definition or source binding.');
+        const tool = owned.find(item => item.name === descriptor.name);
+        if (!tool) throw new ToolInputError('Catalog tool definition is unavailable.');
+        return tool;
+      });
+    }
+  });
 }
 
 /** In-memory selection is explicit and replaceable by the session-owned journal capability. */

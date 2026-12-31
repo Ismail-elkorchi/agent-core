@@ -76,17 +76,18 @@ taxonomy or workflow. Runtime-generated item and revision identities come back i
 the save receipt. State cannot grant authority, verify a claim, or override user
 requirements. Citations support retrieval without automatically retaining sources.
 
-`context_state_save` saves an atomic batch of `create`, `replace`, UTF-8 range
-`edit`, or `remove` operations without compiling a request or changing its active
-view. Replacements, edits, and removals require `itemId` and
-`expectedRevisionId`. A stale touched item rejects the whole batch; unrelated
-item updates do not conflict. Idempotency binds the exact batch. Removing a head
-does not erase historical revisions or content already delivered to a provider.
+`context_transition` with `saveOnly: true` saves an atomic batch of `create`,
+`replace`, UTF-8 range `edit`, or `remove` operations without compiling a request
+or changing its active view. Without `operations`, the same tool activates a view.
+Replacements, edits, and removals require `itemId` and `expectedRevisionId`. A
+stale touched item rejects the whole batch; unrelated item updates do not conflict.
+Idempotency binds the exact batch. Removing a head does not erase historical
+revisions or content already delivered to a provider.
 
-For example, the tool input to save an item is:
+For example, the tool input to save an item without activating it is:
 
 ```json
-{"operations":[{"kind":"create","text":"The user requested a concise answer; the original request remains authoritative."}]}
+{"reason":"Record the current interpretation","saveOnly":true,"operations":[{"kind":"create","text":"The user requested a concise answer; the original request remains authoritative."}]}
 ```
 
 Use the returned `itemId` and `revisionId` in `context_state_read` or in a
@@ -166,16 +167,17 @@ range. Discovery cannot disclose another scope's identifiers, previews or counts
 A cursor binds its authority and snapshot; changed grants, revocation or inventory
 boundaries can require restarting discovery rather than silently mixing results.
 
-`context_state_save` accepts an owner for shared material. The ordinary tool
-boundary supplies the current session owner when saving local state. A host-level
-batch always supplies its owner explicitly. The producing inference and captured
-history remain attributable even when the target has a longer lifetime. Declared
-cross-owner history, material and artifact provenance requires host transfer
-authority. A citation is not permission to share its source. Declared artifact provenance
-also requires an explicit revisioned artifact-authority capability; a read callback
-without a publication/dispatch fence is insufficient.
+`context_transition` with `saveOnly: true` accepts an owner for shared material.
+The ordinary tool boundary supplies the current session owner when saving local
+state. A host-level batch always supplies its owner explicitly. The producing
+inference and captured history remain attributable even when the target has a
+longer lifetime. Declared cross-owner history, material and artifact provenance
+requires host transfer authority. A citation is not permission to share its
+source. Declared artifact provenance also requires an explicit revisioned
+artifact-authority capability; a read callback without a publication/dispatch
+fence is insufficient.
 
-Shared saves survive later failed activation. `context_save_and_activate` remains
+Shared saves survive later failed activation. Save-and-activate remains
 session-local; it does not imitate a distributed transaction across owners. Select
 saved shared revisions through the existing `context_transition` `materials` field.
 Omitting a selection retains it; an explicitly committed empty array removes its
@@ -232,16 +234,16 @@ loop. The runtime does not require periodic re-anchoring, reflection or summarie
 ## Context transitions and renewal
 
 `context_transition` activates exact existing item revisions, original sources,
-excerpts and public artifacts without saving narrative state. `sessionState` is
-an array of exact item references. Omitting it keeps the selection; `[]` selects
-no state. Saving a newer revision does not implicitly update selected references.
+excerpts and public artifacts. `sessionState` is an array of exact item
+references. Omitting it keeps the selection; `[]` selects no state. Saving a newer
+revision does not implicitly update selected references.
 
-To require both a save and activation to succeed, use
-`context_save_and_activate`. Its `operations` have the same conditional batch
-shape as saving; selection fields match `context_transition`. The default
-`activateSaved: true` replaces selected references for touched items with new
-revisions and removes deleted items from the view. Set it to `false` to preserve
-the explicitly supplied selection. For example:
+Optional `operations` use the same conditional batch shape as saving. When present,
+the default `activateSaved: true` atomically saves and activates the admitted view,
+replacing selected references for touched items with new revisions and removing
+deleted items. Set `activateSaved` to `false` to preserve the explicitly supplied
+selection. Set `saveOnly: true` to save without changing the view; `owner` is then
+allowed for shared material. For example:
 
 ```json
 {"reason":"Keep a short working interpretation in view","operations":[{"kind":"create","text":"The comparison is still pending; no result has been verified."}]}
@@ -249,7 +251,7 @@ the explicitly supplied selection. For example:
 
 The combined transaction publishes the batch and view only after actual successor
 admission, or publishes neither. A scheduled receipt is not commitment. In
-contrast, ordinary saves need no model request and are never rolled back by a
+contrast, `saveOnly` saves need no model request and are never rolled back by a
 separate activation failure.
 
 Source selection uses `add`/`release`, or `retain` to replace optional original
