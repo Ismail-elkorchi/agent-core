@@ -10,7 +10,9 @@ export interface OpenRouterModelRecord {
     readonly input_modalities?: readonly string[];
     readonly output_modalities?: readonly string[];
   };
-  readonly pricing?: Readonly<Record<string, string | number | null>>;
+  readonly pricing?: Readonly<Record<string, string | number | null>> & {
+    readonly overrides?: readonly unknown[];
+  };
   readonly top_provider?:
     | (Readonly<Record<string, unknown>> & {
         readonly context_length?: number | null;
@@ -242,6 +244,7 @@ function decodePricing(value: unknown, label: string): Readonly<Record<string, s
   const record = object(value, label);
   const result: Record<string, string | number | null> = {};
   for (const [key, item] of Object.entries(record)) {
+    if (key == 'overrides') continue;
     if (item !== null && typeof item !== 'string' && typeof item !== 'number')
       throw new Error(`${label}.${key} must be a string, number, or null.`);
     result[key] = item;
