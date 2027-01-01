@@ -238,7 +238,9 @@ export interface CommandExecution {
     yieldMs?: number,
     afterCursor?: number,
     requester?: CommandExecutionOwner,
-    observationSignal?: AbortSignal
+    observationSignal?: AbortSignal,
+    // Only process tool observations advance the implicit cursor.
+    mode?: 'poll'
   ): Promise<CommandExecutionResult>;
   writeInput(processId: string, text: string, requester?: CommandExecutionOwner): Promise<void>;
   closeInput(processId: string, requester?: CommandExecutionOwner): Promise<void>;

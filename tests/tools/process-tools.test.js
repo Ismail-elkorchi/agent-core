@@ -1482,7 +1482,7 @@ test('process wait guidance defaults to a long interruptible observation', () =>
   assert.equal(parsed.ok, true);
   const input = parsed.input;
   assert.equal(input.yieldMs, 30_000);
-  assert.equal(input.afterCursor, 0);
+  assert.equal(input.afterCursor, undefined);
   assert.match(writeStdinTool.description, /wait for output or termination/);
   assert.match(writeStdinTool.jsonSchema.properties.afterCursor.description, /prior result cursorEnd/);
   assert.match(writeStdinTool.jsonSchema.properties.yieldMs.description, /Keep the default/);
@@ -1514,7 +1514,7 @@ test('quiet process waits stay bounded and report no fresh output without claimi
   assert.equal(quiet.output.combined.segments.join(''), '');
   const content = writeStdinTool.buildModelContent({ observation: quiet });
   assert.match(content.map(part => part.text).join('\n'), /No fresh output.*still running/);
-  assert.match(content.map(part => part.text).join('\n'), /afterCursor=cursorEnd, and a longer yieldMs/);
+  assert.match(content.map(part => part.text).join('\n'), /default yieldMs/);
 });
 
 test('long activity waits wake for fresh input output, exit, and owner cancellation', async (t) => {
@@ -1598,7 +1598,7 @@ test('requested long process waits retain the configured yield bound', async () 
     assert.equal(parsed.ok, true);
     const canonical = await writeStdinTool.canonicalizeInput(parsed.input, context);
     assert.equal(canonical.yieldMs, expected);
-    assert.equal(canonical.afterCursor, 0);
+    assert.equal(canonical.afterCursor, undefined);
   }
 });
 
@@ -2008,4 +2008,22 @@ test('manager lifetime locking only changes its dedicated ledger-owned directory
   assert.equal((await stat(path.dirname(root))).mode, parentMode, 'The caller parent directory is untouched');
   assert.equal((await stat(path.join(root, '.manager'))).mode & 0o777, 0o700);
   assert.equal((await readdir(path.join(root, '.manager', 'owner.lock'))).length, 1);
+});
+
+test('implicit polls wait for fresh output and explicit zero replays it', async t => {
+  const { manager, root, context } = await processContext();
+  t.after(async () => { await manager.close(); await rm(root, { recursive: true, force: true }); });
+  const start = await invokeToolCall(jsonToolCall('exec_command', {
+    command: 'printf first && sleep 0.7 && printf second', yieldMs: 2000
+  }), tools, context);
+  const { processId, cursorEnd } = start.output;
+  assert.equal(cursorEnd, 5);
+  const poll = async input => (await invokeToolCall(jsonToolCall('write_stdin', {
+    processId, ...input
+  }), tools, context)).output;
+  const fresh = await poll({ yieldMs: 2000 });
+  assert.equal(fresh.cursorStart, cursorEnd);
+  assert.equal(fresh.combined.segments.join(''), 'second');
+  assert.equal((await poll({})).cursorStart, fresh.cursorEnd);
+  assert.equal((await poll({ afterCursor: 0 })).combined.segments.join(''), 'firstsecond');
 });

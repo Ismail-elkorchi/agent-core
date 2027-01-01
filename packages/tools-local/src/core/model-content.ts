@@ -93,7 +93,7 @@ function processResultContent(output: ProcessOutput): readonly ToolContent[] {
     })),
     ...(combined.segments.length || combined.observedBytes ? [text(renderCommandOutput(combined))] : []),
     ...(output.status === 'running' && output.cursorStart === output.cursorEnd
-      ? [text('No fresh output, still running. Use write_stdin, afterCursor=cursorEnd, and a longer yieldMs.')]
+      ? [text('No fresh output, still running. Wait with write_stdin using the default yieldMs.')]
       : [])
   ];
 }

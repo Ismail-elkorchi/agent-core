@@ -48,10 +48,29 @@ export class ResourceLeaseCoordinator {
 
   /** FIFO for conflicting waiters, with compatible batching when no earlier waiter conflicts. */
   wouldWait(effects: ToolEffects): boolean {
-    return (
-      [...this.active.values()].some((lease) => leasesConflict(lease, effects)) ||
-      this.waiters.some((waiter) => effectsConflict(waiter.effects, effects))
-    );
+    return this.waitKind(effects) !== 'free';
+  }
+
+  waitKind(effects: ToolEffects, earlierOwners?: ReadonlySet<string>): 'free' | 'same_batch' | 'other' {
+    if (this.queuedConflict(effects, this.waiters)) return 'other';
+    let blocked = false;
+    for (const lease of this.active.values()) {
+      if (!leasesConflict(lease, effects)) continue;
+      if (!lease.resourceId || !earlierOwners?.has(lease.owner)) return 'other';
+      blocked = true;
+    }
+    return blocked ? 'same_batch' : 'free';
+  }
+
+  private queuedConflict(effects: ToolEffects, earlier: readonly Waiter[]): boolean {
+    if (!earlier.some(waiter => effectsConflict(waiter.effects, effects))) return false;
+    // A queued operation waiting on this resource must not prevent its exact control.
+    for (const lease of this.active.values()) {
+      if (lease.controlScope && resourceControlOnly(effects, lease.controlScope) &&
+          earlier.every(waiter => !effectsConflict(waiter.effects, effects) || leasesConflict(lease, waiter.effects)))
+        return false;
+    }
+    return true;
   }
 
   /** At most eight exact resource handles currently blocking these effects; unnamed leases are omitted. */
@@ -124,9 +143,7 @@ export class ResourceLeaseCoordinator {
       const conflictsWithActive = [...this.active.values()].some((lease) =>
         leasesConflict(lease, waiter.effects)
       );
-      const bypassesEarlierConflict = retained.some((earlier) =>
-        effectsConflict(earlier.effects, waiter.effects)
-      );
+      const bypassesEarlierConflict = this.queuedConflict(waiter.effects, retained);
       if (conflictsWithActive || bypassesEarlierConflict) {
         retained.push(waiter);
         continue;
@@ -154,6 +171,7 @@ export class ResourceLeaseCoordinator {
     }
     active.resourceId = resourceId;
     active.controlScope = controlScope;
+    this.drain();
   }
 }
 

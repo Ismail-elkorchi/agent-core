@@ -887,10 +887,14 @@ async function acquireLease(
 ) {
   const coordinator = input.resourceLeases;
   if (!coordinator) return undefined;
-  const owner = `${input.runId}:${phase.toolBatchId}:${String(callIndex)}`;
+  const ownerFor = (index: number) => `${input.runId}:${phase.toolBatchId}:${String(index)}`;
+  const owner = ownerFor(callIndex);
   // Freely available operations, notably exact resource controls, remain dispatchable.
   if (!coordinator.wouldWait(state.plan.effects))
     return coordinator.acquire(state.plan.effects, owner, input.toolContext.signal);
+  // Give short background commands time to finish without stranding a server's handle.
+  const earlier = new Set(Array.from({ length: callIndex }, (_, index) => ownerFor(index)));
+  const waitMs = coordinator.waitKind(state.plan.effects, earlier) === 'same_batch' ? 5000 : 1000;
   const startedAt = performance.now();
   const waiting = new AbortController();
   const observationSignal = input.toolContext.observationSignal;
@@ -902,7 +906,7 @@ async function acquireLease(
   input.toolContext.signal.addEventListener('abort', cancel, { once: true });
   const timer = setTimeout(() => {
     waiting.abort(new ResourceAdmissionYield('timeout', performance.now() - startedAt, coordinator.blockingResourceIds(state.plan.effects)));
-  }, 1000);
+  }, waitMs);
   try {
     if (input.toolContext.signal.aborted) cancel();
     else if (observationSignal?.aborted) yieldToSteering();

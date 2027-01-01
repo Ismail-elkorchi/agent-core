@@ -105,6 +105,7 @@ interface ManagedProcess {
   readonly progressQueue: QueuedProgress[];
   status: CommandExecutionStatus;
   cursor: number;
+  pollCursor: number;
   oldestCursor: number;
   sequence: number;
   historyBytes: number;
@@ -339,6 +340,7 @@ export class LocalCommandExecution implements CommandExecution {
       progressQueue: [],
       status: 'running',
       cursor: 0,
+      pollCursor: 0,
       oldestCursor: 0,
       sequence: 0,
       historyBytes: 0,
@@ -441,16 +443,17 @@ export class LocalCommandExecution implements CommandExecution {
     // commands a bounded chance to settle without delaying interactive polls.
     if (record.status === 'running' && record.cursor > 0)
       await this.waitForActivity(record, Math.min(150, deadline - performance.now()), undefined, options.observationSignal);
-    return { kind: 'started', result: await this.query(id, request.outputTokenBudget, 0, 0, request.owner, options.observationSignal) };
+    return { kind: 'started', result: await this.query(id, request.outputTokenBudget, 0, 0, request.owner, options.observationSignal, 'poll') };
   }
 
   async query(
     processId: string,
     outputTokenBudget: number,
     yieldMs = 0,
-    afterCursor = 0,
+    requestedCursor?: number,
     requester?: CommandExecutionOwner,
-    observationSignal?: AbortSignal
+    observationSignal?: AbortSignal,
+    mode?: 'poll'
   ): Promise<CommandExecutionResult> {
     if (!Number.isSafeInteger(outputTokenBudget) || outputTokenBudget < 0)
       throw new RangeError('Output budget must be a nonnegative safe integer.');
@@ -460,7 +463,7 @@ export class LocalCommandExecution implements CommandExecution {
       const terminal = await this.readTerminalRecord(processId);
       if (terminal) {
         this.assertOwner(terminal, requester);
-        return this.queryTerminalOutput(terminal, afterCursor, outputTokenBudget * 4);
+        return this.queryTerminalOutput(terminal, requestedCursor ?? 0, outputTokenBudget * 4);
       }
       const recovered = this.recovered.get(processId);
       if (recovered) {
@@ -470,17 +473,19 @@ export class LocalCommandExecution implements CommandExecution {
     }
     const record = this.requireProcess(processId);
     this.assertOwner(record, requester);
+    const afterCursor = requestedCursor ?? (mode === 'poll' ? record.pollCursor : 0);
     if (!Number.isSafeInteger(afterCursor) || afterCursor < 0 || afterCursor > record.cursor)
       throw new CommandProcessOperationRejectedError(processId, 'invalid_cursor');
     if (record.status === 'running' && record.cursor === afterCursor && yieldMs > 0)
       await this.waitForActivity(record, yieldMs, afterCursor, observationSignal);
     // Terminal status alone is not a completed observation: receipt persistence can
     // still add diagnostics, and the terminal report handoff must finish first.
-    if (record.status !== 'running') {
-      const report = await this.observeFinalization(this.finish(record), observationSignal);
-      return this.processResult(record, outputTokenBudget, afterCursor, report?.result.artifact, report === undefined || report.result.finalizationPending === true);
-    }
-    return this.processResult(record, outputTokenBudget, afterCursor);
+    const terminal = record.status !== 'running';
+    const report = terminal ? await this.observeFinalization(this.finish(record), observationSignal) : undefined;
+    const result = this.processResult(record, outputTokenBudget, afterCursor, report?.result.artifact,
+      terminal && (report === undefined || report.result.finalizationPending === true));
+    if (mode === 'poll') record.pollCursor = result.cursorEnd;
+    return result;
   }
 
   /** Build a snapshot without joining finalization; finishOnce uses this to avoid self-await. */

@@ -827,3 +827,23 @@ test('resource blocker diagnostics expose bounded exact handles without lease-ow
   coordinator.releaseResource('process-exact');
   assert.deepEqual(coordinator.blockingResourceIds(read), []);
 });
+
+test('exact controls can release a process blocking an earlier queued command', async () => {
+  const coordinator = new ResourceLeaseCoordinator();
+  const command = { accesses: [{ mode: 'execute', scope: 'processes' }], lockScopes: ['files'] };
+  const control = { accesses: [{ mode: 'execute', scope: 'processes/p' }], lockScopes: ['processes/p'] };
+  const owners = new Set(['first']);
+  const first = await coordinator.acquire(command, 'first');
+  assert.equal(coordinator.waitKind(command, owners), 'other');
+  first.transferToResource('p', 'processes/p');
+  assert.equal(coordinator.waitKind(command, owners), 'same_batch');
+  const second = coordinator.acquire(command, 'second');
+  assert.equal(coordinator.waitKind(command, owners), 'other');
+  assert.equal(coordinator.wouldWait(control), false);
+  const stop = await coordinator.acquire(control, 'stop');
+  assert.equal(coordinator.wouldWait(control), true);
+  stop.release();
+  first.release();
+  (await second).release();
+  assert.equal(coordinator.activeCount(), 0);
+});

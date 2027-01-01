@@ -695,3 +695,27 @@ test('conflicting commands in one batch wait for dispatch beyond the external le
     assert.equal(observation.output.exitCode, 0);
   }
 });
+
+for (const [command, expected] of [['sleep 1.6', 'exited'], ['sleep 30', 'resource_blocked']]) {
+  test(`same-batch background command grants bounded grace before ${expected}`, async t => {
+    const state = await setup();
+    t.after(async () => { await state.manager.close(); await rm(state.root, { recursive: true, force: true }); });
+    const batch = toolResponse('exec_command', { command, yieldMs: 100 });
+    batch.toolCalls.push({ ...batch.toolCalls[0], id: 'second-command', input: { kind: 'json', value: { command: 'printf second' } } });
+    const runtime = createRuntime({ ...state, provider: new Provider([batch, done]), tools: [execCommandTool] });
+    const runId = 'background-grace';
+    const result = await runtime.run({ runId, task: 'Run both commands.', signal: AbortSignal.timeout(10000) }).result;
+    assert.equal(result.terminal.executionStatus, 'completed');
+    const [first, second] = await Promise.all((await records(state.events, runId))
+      .filter(event => event.type === 'tool.ended').map(event => resolveToolObservation(event.observation, state.artifacts)));
+    assert.equal(first.output.status, 'running');
+    if (expected === 'exited') {
+      assert.equal(second.output.status, 'exited');
+      assert.equal(second.output.exitCode, 0);
+    } else {
+      assert.equal(second.execution.state, 'not_started');
+      assert.equal(second.output.reason, expected);
+      assert.deepEqual(second.output.blockingResourceIds, [first.output.processId]);
+    }
+  });
+}

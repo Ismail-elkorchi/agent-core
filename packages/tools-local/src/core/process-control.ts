@@ -84,7 +84,7 @@ export function processQueryRecovery(
 }
 
 export async function recoverProcessObservation(
-  input: { readonly processId: string; readonly outputTokenBudget: number; readonly afterCursor: number },
+  input: { readonly processId: string; readonly outputTokenBudget: number; readonly afterCursor?: number | undefined },
   context: ToolExecutionContext,
   requireTerminal: boolean
 ) {
