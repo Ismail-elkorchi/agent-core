@@ -285,7 +285,9 @@ export async function compilePromptMaterial(
       })
     );
   // Tool schemas and descriptions are carried once by the advertised catalog.
-  const guides = material.tools.flatMap((tool) => (tool.promptGuide ? [tool.promptGuide] : []));
+  const guides = material.tools.flatMap(({ name, promptGuide }) =>
+    promptGuide ? [`## ${name}\n${promptGuide}`] : []
+  );
   if (guides.length > 0)
     instructionMessages.push(Object.freeze({ role: options.authorityRole ?? 'developer', content: guides.join('\n\n') }));
   const taskMessage: ModelInputItem = Object.freeze({

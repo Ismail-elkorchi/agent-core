@@ -173,7 +173,7 @@ test('generated tool guidance uses the supported system authority channel', asyn
       promptGuide: 'Keep original evidence' }] };
   const assembly = await new ModelRequestAssembler().assemble(input);
   assert.equal(assembly.messages[0].role, 'system');
-  assert.equal(assembly.messages[0].content, 'Keep original evidence');
+  assert.equal(assembly.messages[0].content, '## read\nKeep original evidence');
   assert.equal(assembly.messages.some(item => item.role === 'developer'), false);
 });
 
@@ -190,4 +190,24 @@ test('hard compiled exhaustion and recovery reserve pressure are distinct', asyn
   assert.equal(hard.hardCapacityExceeded, true);
   assert.equal(hard.recoveryReserveExceeded, false);
   assert.equal(hard.capacityExceeded, true);
+});
+
+test('patch guidance matches the input format and stays separate from other tool guides', async () => {
+  const { applyPatchTool } = await import('@agent-core/tools-local');
+  const { promptToolSpecs } = await import('../packages/runtime/dist/orchestration/model-request.js');
+  for (const kind of ['json', 'text', 'grammar']) {
+    const input = kind === 'grammar' ? { kind, syntax: 'lark' } : { kind };
+    const modelProfile = { ...profile, capabilities: { ...profile.capabilities, supportedToolInputs: [input] } };
+    const tools = promptToolSpecs([applyPatchTool], modelProfile);
+    tools.push({ name: 'check', description: 'Check', inputFormat: 'json function', accessModes: ['read'],
+      promptGuide: 'Available checks' });
+    const assembly = await new ModelRequestAssembler().assemble({
+      window: new ModelWindow(), task: 'Repair', instructions: [], modelProfile, tools
+    });
+    const guide = assembly.messages[0].content;
+    assert.match(guide, /^## apply_patch\n/);
+    assert.match(guide, /\n\n## check\nAvailable checks$/);
+    assert.equal(guide.match(/One operation per path/g)?.length, 1);
+    assert.equal(guide.includes('without JSON'), kind !== 'json');
+  }
 });

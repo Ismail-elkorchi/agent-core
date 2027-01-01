@@ -131,7 +131,7 @@ export function createResourceReportTool(scope: ResourceReportScope) {
   ]);
   return grantContextControlTool(scopedTool({
     name: 'resource_reports_read', root: 'history', mode: 'read', schema,
-    description: 'Use {} for pending resource acknowledgements or {"runId":"..."} for committed receipts. Continue with next as after.',
+    description: 'Use {} for pending resource acknowledgements or {"runId":"..."} for committed receipts. Keep runId if supplied and copy next to after unchanged (string for pending, integer for committed).',
     async canonicalize(value) {
       const snapshot = await scope.repository.sourceSnapshot(scope.session);
       if (value.branchId !== undefined && value.branchId !== snapshot.branchId) throw new Error('Resource report branch changed.');

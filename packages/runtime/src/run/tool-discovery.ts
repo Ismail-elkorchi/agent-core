@@ -9,11 +9,10 @@ const controls = new WeakMap<ToolDefinition, { readonly catalog: ToolCatalog; re
 const id = z.string().min(1).max(1024);
 const reference = z.strictObject({ sourceId: id, toolId: id, revision: id, bindingRevision: id });
 const references = z.array(reference).max(TOOL_CATALOG_LIMITS.selectionReferences);
-const selectionInput = z.strictObject({
-  load: z.array(id).min(1).max(TOOL_CATALOG_LIMITS.selectionReferences).optional(),
-  references: references.optional(),
-  expectedSelectionRevision: id.optional()
-});
+const selectionInput = z.union([
+  z.strictObject({ load: z.array(id).min(1).max(TOOL_CATALOG_LIMITS.selectionReferences) }),
+  z.strictObject({ references, expectedSelectionRevision: id })
+]);
 const selectedPlan = z.strictObject({ references, expectedSelectionRevision: id, ownerId: z.string(), operationId: z.string() });
 const discovery = z.strictObject({
   target: z.enum(['inventory', 'selection']).optional(), query: z.string().max(4096).optional(),
@@ -57,13 +56,7 @@ export function createToolCatalogTools(options: { readonly catalog: ToolCatalog 
       canonicalizeInput(value, context) {
         const { ownerId, selection } = catalog.selection();
         const operationId = operationIdentity(context);
-        if (!value.load) {
-          if (!value.references || !value.expectedSelectionRevision)
-            throw new ToolInputError('Replacement requires references and expectedSelectionRevision.');
-          return { references: value.references, expectedSelectionRevision: value.expectedSelectionRevision, ownerId, operationId };
-        }
-        if (value.references || value.expectedSelectionRevision)
-          throw new ToolInputError('Supply load alone to add local tools.');
+        if (!('load' in value)) return { ...value, ownerId, operationId };
         const local = catalog.resolveLocalNames(value.load);
         // A retry after publication must use the original base revision and exact plan.
         if (context.recordedCanonicalInput !== undefined) {

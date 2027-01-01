@@ -2010,20 +2010,29 @@ test('manager lifetime locking only changes its dedicated ledger-owned directory
   assert.equal((await readdir(path.join(root, '.manager', 'owner.lock'))).length, 1);
 });
 
-test('implicit polls wait for fresh output and explicit zero replays it', async t => {
-  const { manager, root, context } = await processContext();
-  t.after(async () => { await manager.close(); await rm(root, { recursive: true, force: true }); });
-  const start = await invokeToolCall(jsonToolCall('exec_command', {
-    command: 'printf first && sleep 0.7 && printf second', yieldMs: 2000
-  }), tools, context);
-  const { processId, cursorEnd } = start.output;
-  assert.equal(cursorEnd, 5);
-  const poll = async input => (await invokeToolCall(jsonToolCall('write_stdin', {
-    processId, ...input
-  }), tools, context)).output;
-  const fresh = await poll({ yieldMs: 2000 });
-  assert.equal(fresh.cursorStart, cursorEnd);
-  assert.equal(fresh.combined.segments.join(''), 'second');
-  assert.equal((await poll({})).cursorStart, fresh.cursorEnd);
-  assert.equal((await poll({ afterCursor: 0 })).combined.segments.join(''), 'firstsecond');
-});
+for (const evict of [false, true]) {
+  test(`implicit polls deliver fresh output and support replay ${evict ? 'after capture eviction' : 'while running'}`, async t => {
+    const { manager, root, context } = await processContext({ maxCapturedBytes: 1024, maxTotalCapturedBytes: 1024 });
+    t.after(async () => { await manager.close(); await rm(root, { recursive: true, force: true }); });
+    const start = await invokeToolCall(jsonToolCall('exec_command', {
+      command: 'printf first && sleep 0.7 && printf second', yieldMs: 2000
+    }), tools, context);
+    const { processId, cursorEnd } = start.output;
+    assert.equal(cursorEnd, 5);
+    if (evict) {
+      const inspected = await settledCommandResult(manager, start.output);
+      assert.equal(inspected.cursorEnd, 11);
+      // A second capture forces eviction of the completed process.
+      const next = await invokeToolCall(jsonToolCall('exec_command', { command: 'printf next' }), tools, context);
+      assert.equal(next.kind, 'result');
+    }
+    const poll = async input => (await invokeToolCall(jsonToolCall('write_stdin', {
+      processId, ...input
+    }), tools, context)).output;
+    const fresh = await poll({ yieldMs: 2000 });
+    assert.equal(fresh.cursorStart, cursorEnd);
+    assert.equal(fresh.combined.segments.join(''), 'second');
+    assert.equal((await poll({})).cursorStart, fresh.cursorEnd);
+    assert.equal((await poll({ afterCursor: 0 })).combined.segments.join(''), 'firstsecond');
+  });
+}

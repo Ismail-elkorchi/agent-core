@@ -6,7 +6,7 @@ import { canonicalFilePath, requireFileAuthority } from '../../core/rooted-files
 import { buildMutationContent } from '../../core/model-content.js';
 import { APPLY_PATCH_LARK_GRAMMAR } from './grammar.js';
 import { parseApplyPatch, type ParsedApplyPatch } from './patch-parser.js';
-import { APPLY_PATCH_PROMPT_GUIDE } from './prompt-guide.js';
+import { APPLY_PATCH_PROMPT_GUIDE, RAW_PATCH_PROMPT_GUIDE } from './prompt-guide.js';
 import { applyPatch, patchFailureFromError, type CanonicalApplyPatchInput } from './run.js';
 import { applyPatchInputSchema, applyPatchOutputSchema } from './schema.js';
 
@@ -15,6 +15,7 @@ export const applyPatchTool = defineTool({
   implementationId: 'agent-core.apply-patch.v1',
   description:
     'Apply one Codex-style text patch transactionally, including add, update, delete, and move operations.',
+  promptGuide: APPLY_PATCH_PROMPT_GUIDE,
   schema: applyPatchInputSchema,
   outputSchema: applyPatchOutputSchema,
   buildModelContent: buildMutationContent,
@@ -22,7 +23,7 @@ export const applyPatchTool = defineTool({
   textInput: {
     description:
       'Pass the patch document directly, starting with *** Begin Patch and ending with *** End Patch.',
-    promptGuide: APPLY_PATCH_PROMPT_GUIDE,
+    promptGuide: RAW_PATCH_PROMPT_GUIDE,
     format: { type: 'grammar', syntax: 'lark', definition: APPLY_PATCH_LARK_GRAMMAR },
     decode: (text) => ({ patch: text })
   },
@@ -64,7 +65,7 @@ export const applyPatchTool = defineTool({
     const canonical = (item: string) => {
       const name = canonicalFilePath(root, item);
       if ((isWorkspaceFiles(root) || !root.allowsHostPaths) && name !== normalizePatchPath(item))
-        throw new ToolInputError(`Patch path is not canonical inside the rootPath: ${item}`, { path: item, canonical: name });
+        throw new ToolInputError(`Use the canonical workspace path "${name}" instead of "${item}".`, { path: item, canonical: name });
       return name;
     };
     for (const operation of tree.operations) {

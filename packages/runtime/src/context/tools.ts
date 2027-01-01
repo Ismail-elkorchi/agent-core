@@ -39,8 +39,10 @@ export function contextToolDefinitions(options: {
   const adjustable = reservation && reservation.minimum < reservation.maximum;
   const ownerField = shared ? { owner: materialOwnerSchema.optional() } : {};
   const sources = z.array(sourceSchema).max(10000).readonly();
+  const operationsSchema = z.array(stateOperationInput(shared, options.artifactProvenance)).min(1).max(256).readonly();
+  const reasonSchema = z.string().min(1);
   const allUpdates = z.strictObject({
-    reason: z.string().min(1), renewal: z.boolean().optional(), retain: sources.optional(),
+    reason: reasonSchema, renewal: z.boolean().optional(), retain: sources.optional(),
     outputReservation: z.int().min(reservation?.minimum ?? 1).max(reservation?.maximum ?? Number.MAX_SAFE_INTEGER).optional(),
     add: sources.optional(), release: sources.optional(), recentFrom: sourceSchema.optional(),
     excerpts: z.array(sourceExcerptSchema).max(10000).readonly().optional(),
@@ -52,26 +54,27 @@ export function contextToolDefinitions(options: {
       z.strictObject({ artifact: artifactRefSchema, representation: z.literal('text'),
         range: z.strictObject({ offset: z.int().nonnegative(), bytes: z.int().positive() }).optional() })
     ])).max(10000).readonly().optional(),
-    owner: materialOwnerSchema.optional(),
-    operations: z.array(stateOperationInput(shared, options.artifactProvenance)).min(1).max(256).readonly().optional(),
-    saveOnly: z.boolean().optional()
+    operations: operationsSchema.optional(),
+    saveOnly: z.literal(false).optional()
   });
-  const updateSchema = allUpdates.omit({
-    ...(!shared && { owner: true, materials: true }),
+  const saveSchema = z.strictObject({
+    saveOnly: z.literal(true), operations: operationsSchema, reason: reasonSchema.optional(), owner: materialOwnerSchema.optional()
+  });
+  const updateSchema = z.union([allUpdates.omit({
+    ...(!shared && { materials: true }),
     ...(!options.context.skills && { skills: true }),
     ...(!adjustable && { outputReservation: true })
-  });
-  const canonicalize = async (value: z.output<typeof allUpdates>, planning: ToolCanonicalizationContext) => {
+  }), shared ? saveSchema : saveSchema.omit({ owner: true })]);
+  const canonicalize = async (value: z.output<typeof allUpdates> | z.output<typeof saveSchema>, planning: ToolCanonicalizationContext) => {
     if (!planning.invocation) throw new Error('Context operation requires an invocation.');
     const origin = await options.context.sessionStateOrigin(planning.invocation);
     const cut = await options.context.history.capture();
     if (cut.sessionId !== origin.sessionId || cut.branchId !== origin.branchId)
       throw new Error('Context branch changed after the originating inference.');
     const identity = invocationIdentity(planning);
-    const { reason, owner, operations, saveOnly, ...view } = value;
     const sessionOwner = { kind: 'session' as const, sessionId: origin.sessionId, branchId: origin.branchId };
-    const batch = operations && {
-      owner: owner ?? sessionOwner, idempotencyKey: identity, branchId: origin.branchId,
+    const makeBatch = (operations: z.output<typeof operationsSchema>) => ({
+      owner: (value.saveOnly ? value.owner : undefined) ?? sessionOwner, idempotencyKey: identity, branchId: origin.branchId,
       capturedHistoryCut: origin.capturedHistoryCut, inference: origin.inference,
       operations: operations.map(operation => {
         if (!shared && (operation.kind === 'create' || operation.kind === 'replace') && operation.dependencies)
@@ -79,14 +82,15 @@ export function contextToolDefinitions(options: {
             dependencies: operation.dependencies.map(ref => ({ ...ref, owner: sessionOwner })) });
         return sessionStateOperationSchema.parse(operation);
       })
-    };
-    if (saveOnly) {
-      if (!batch) throw new ToolInputError('saveOnly requires operations.');
-      if (Object.keys(view).length) throw new ToolInputError('saveOnly cannot also change the selected view.');
-      return { mode: 'save' as const, reason, batch, scope: batch.owner.kind === 'scope'
+    });
+    if (value.saveOnly) {
+      const batch = makeBatch(value.operations);
+      return { mode: 'save' as const, batch, scope: batch.owner.kind === 'scope'
         ? materialScope(batch.owner) : scopePath('session_state', origin.sessionId, origin.branchId) };
     }
-    if (owner) throw new ToolInputError('owner requires saveOnly: true.');
+    const { reason, operations, ...view } = value;
+    delete view.saveOnly;
+    const batch = operations && makeBatch(operations);
     const window = await options.context.history.selectedContext(cut);
     const changed = batch && plannedSessionStateRefs(batch);
     const { artifacts, renewal, outputReservation, ...sources } = view;
@@ -145,7 +149,7 @@ export function contextToolDefinitions(options: {
   const viewTool = defineTool({
     name: `${prefix}_transition`,
     implementationId: 'agent-core.context-transition.v3',
-    description: `Select exact sources and revisions. retain replaces optional original sources. Use add/release to edit complete exchanges. Do not combine retain with release or recentFrom. Active accepted inputs remain protected. Conditional operations save and activate touched revisions atomically on admission, removing deleted items. With saveOnly=true supply only reason and operations${shared ? " (owner optional)" : ""} to save immediately without changing the view. renewal starts a new provider continuation. ${adjustable ? 'outputReservation sets the requested output allowance. ' : ''}Narrative items are fallible. User corrections take precedence. Retrieve originals for evidence. Unresolved work does not authorize action after unrelated requests.`,
+    description: `Select exact sources and revisions. View changes require reason. retain replaces optional original sources. Use add/release to edit complete exchanges. Do not combine retain with release or recentFrom. Active accepted inputs remain protected. Conditional operations save and activate touched revisions atomically on admission, removing deleted items. With saveOnly=true supply operations${shared ? " (owner optional)" : ""} to save immediately without changing the view. renewal starts a new provider continuation. ${adjustable ? 'outputReservation sets the requested output allowance. ' : ''}Narrative items are fallible. User corrections take precedence. Retrieve originals for evidence. Unresolved work does not authorize action after unrelated requests.`,
     schema: updateSchema,
     outputSchema: jsonOutputSchema,
     effectEnvelope: { accesses: [{ mode: 'read', scope: 'session_state' }, { mode: 'read', scope: 'materials' }, { mode: 'read', scope: 'skills' }, { mode: 'read', scope: 'artifacts' }, { mode: 'write', scope: 'context' }, { mode: 'write', scope: 'session_state' }, { mode: 'write', scope: 'materials' }],

@@ -183,6 +183,8 @@ test('catalog control authorization recognizes exact host definitions and curren
   await f.catalog.refresh();
   const controls = createToolCatalogTools({ catalog: f.catalog });
   const loadTool = controls.find(tool => tool.name === 'tool_catalog_select');
+  for (const value of [{}, { load: ['a'], references: [] }, { references: [] }, { expectedSelectionRevision: 'r' }])
+    assert.equal(loadTool.decodeInput({ kind: 'json', value }).ok, false);
   const request = { call: { name: loadTool.name }, toolImplementationId: loadTool.implementationId,
     effects: { accesses: [{ mode: 'write', scope: 'tool_catalog/runtime' }], lockScopes: ['tool_catalog/runtime'] } };
   assert.equal(authorizeToolCatalogEffects(request, loadTool).decision, 'allow');

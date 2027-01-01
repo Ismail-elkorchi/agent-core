@@ -172,6 +172,8 @@ export class LocalCommandExecution implements CommandExecution {
   readonly resourceLeases = new ResourceLeaseCoordinator();
   private readonly active = new Map<string, ManagedProcess>();
   private readonly completed = new Map<string, ManagedProcess>();
+  // Keep only recent poll positions after releasing the much larger captures.
+  private readonly terminalPollCursors = new Map<string, number>();
   private readonly terminalRecords = new Map<string, ProcessTerminalRecord>();
   private readonly recovered = new Map<string, CommandExecutionReport>();
   private readonly pendingReportGeneration = randomUUID();
@@ -463,7 +465,10 @@ export class LocalCommandExecution implements CommandExecution {
       const terminal = await this.readTerminalRecord(processId);
       if (terminal) {
         this.assertOwner(terminal, requester);
-        return this.queryTerminalOutput(terminal, requestedCursor ?? 0, outputTokenBudget * 4);
+        const cursor = requestedCursor ?? (mode === 'poll' ? this.terminalPollCursors.get(processId) : undefined) ?? 0;
+        const result = await this.queryTerminalOutput(terminal, cursor, outputTokenBudget * 4);
+        if (mode === 'poll' && !result.cursorExpired) this.rememberTerminalCursor(processId, result.cursorEnd);
+        return result;
       }
       const recovered = this.recovered.get(processId);
       if (recovered) {
@@ -1141,6 +1146,16 @@ export class LocalCommandExecution implements CommandExecution {
     return record.artifactPromise;
   }
 
+  private rememberTerminalCursor(processId: string, cursor: number): void {
+    if (!cursor) return;
+    this.terminalPollCursors.delete(processId);
+    this.terminalPollCursors.set(processId, cursor);
+    if (this.terminalPollCursors.size > 256) {
+      const oldest = this.terminalPollCursors.keys().next();
+      if (!oldest.done) this.terminalPollCursors.delete(oldest.value);
+    }
+  }
+
   private async expire(processId: string): Promise<void> {
     const record = this.completed.get(processId);
     if (!record) return;
@@ -1148,6 +1163,7 @@ export class LocalCommandExecution implements CommandExecution {
       await this.persistTerminalRecord(record, await this.finalArtifacts(record));
     const report = record.terminalReported ? undefined : await this.finish(record);
     if (!this.completed.delete(processId)) return;
+    this.rememberTerminalCursor(processId, record.pollCursor);
     if (!record.terminalReported && report)
       this.recovered.set(processId, compactTerminalReport(report));
     this.reservedCapturedBytes -= this.options.maxCapturedBytes;

@@ -107,6 +107,8 @@ function normalizeJsonSchema(value: unknown, root: unknown = value): unknown {
     if (alternatives.has(key) && Array.isArray(item)) return [key, item.map(child => normalizeJsonSchema(child, root))];
     return [key, item];
   }));
+  // Zod readonly freezes decoded values, but callers still supply these fields.
+  delete normalized.readOnly;
   const properties = normalized.properties;
   if (object(properties) && Array.isArray(normalized.required)) {
     const required = normalized.required.filter((item): item is string => typeof item === 'string' &&

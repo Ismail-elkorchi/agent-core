@@ -239,13 +239,13 @@ test('local transition inputs bind dependency ownership and omit unsupported cap
   const transition = tools.find(tool => tool.name === 'context_transition');
   assert(!tools.some(tool => tool.name === 'context_material_scopes'));
   for (const field of ['owner', 'materials', 'skills', 'outputReservation'])
-    assert(!Object.hasOwn(transition.jsonSchema.properties, field));
+    assert(transition.jsonSchema.anyOf.every(branch => !Object.hasOwn(branch.properties, field)));
   assert(!JSON.stringify(transition.jsonSchema).includes('artifactSources'));
-  const shared = f.context.toolDefinitions({ reservation: { minimum: 128, maximum: 512 } })
-    .find(tool => tool.name === 'context_transition').jsonSchema.properties;
-  assert(shared.owner && shared.materials);
-  assert.equal(shared.outputReservation.minimum, 128);
-  assert.equal(shared.outputReservation.maximum, 512);
+  const [view, save] = f.context.toolDefinitions({ reservation: { minimum: 128, maximum: 512 } })
+    .find(tool => tool.name === 'context_transition').jsonSchema.anyOf;
+  assert(save.properties.owner && view.properties.materials);
+  assert.equal(view.properties.outputReservation.minimum, 128);
+  assert.equal(view.properties.outputReservation.maximum, 512);
   const owner = await context.materials.currentSessionOwner();
   const batch = { ...await f.batch('seed', [{ kind: 'create', text: 'Local source' }]), owner };
   const { itemId, revisionId } = (await context.saveSessionState(batch)).revisions[0];
@@ -253,8 +253,10 @@ test('local transition inputs bind dependency ownership and omit unsupported cap
   context.bindRuntime({ origin: async () => ({ inference: batch.inference, capturedHistoryCut: cut }),
     schedule: async () => assert.fail('saveOnly must not activate') });
   const operation = { kind: 'create', text: 'Derived', dependencies: [{ itemId, revisionId }] };
-  const value = { reason: 'Save derived item', saveOnly: true, operations: [operation] };
-  assert.equal(transition.decodeInput({ kind: 'json', value: { ...value, owner: f.owner } }).ok, false);
+  assert(!JSON.stringify(transition.jsonSchema).includes('"readOnly":true'));
+  const value = { saveOnly: true, operations: [operation] };
+  for (const invalid of [{ ...value, owner: f.owner }, { ...value, retain: [] }, { saveOnly: true }, { retain: [] }])
+    assert.equal(transition.decodeInput({ kind: 'json', value: invalid }).ok, false);
   const result = await invokeToolCall(jsonToolCall('context_transition', value, 'save'), tools, {
     invocation: { runId: 'r', turnId: 't', requestAttempt: 1, toolBatchId: 'b', callIndex: 0, toolAttempt: 1 },
     policy: { allowedRisks: ['read', 'write'] }
