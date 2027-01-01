@@ -1,7 +1,7 @@
 import * as z from 'zod';
 import { parseJsonValue } from '@agent-core/json';
 import { hashJson } from '@agent-core/persistence';
-import { captureToolSourceSnapshot, describeCatalogTool, defineTool, ToolInputError, type ToolCatalogSource, type ToolReference, type CompiledToolDefinition, type ToolAuthorizationDecision, type ToolAuthorizationRequest, type ToolExecutionContext } from '@agent-core/tools';
+import { createToolCatalogSource, defineTool, ToolInputError, type ToolCatalogSource, type CompiledToolDefinition, type ToolAuthorizationDecision, type ToolAuthorizationRequest, type ToolExecutionContext } from '@agent-core/tools';
 import { summarizeParticipant, type CollaborationCoordinator } from './coordinator.js';
 import type { ParticipantCapabilities, ParticipantView, ParticipantExecutionBinding } from './contracts.js';
 import { scopedShareSourceInputSchema, scopedShareSourceSchema, type ScopedShareSource } from './share-contracts.js';
@@ -227,24 +227,7 @@ export function createCollaborationToolSource(tools: readonly CompiledToolDefini
     const control = controls.get(tool);
     return control?.sourceId !== first.sourceId || control.bindingRevision !== first.bindingRevision;
   })) throw new TypeError('A collaboration source requires tools from one exact host binding.');
-  const owned = Object.freeze([...tools]);
-  const snapshot = captureToolSourceSnapshot({ sourceId: first.sourceId, bindingRevision: first.bindingRevision,
-    tools: owned.map(tool => describeCatalogTool({ sourceId: first.sourceId, bindingRevision: first.bindingRevision,
-      toolId: tool.name, tool })) });
-  return Object.freeze({ id: first.sourceId,
-    snapshot(signal?: AbortSignal) { return Promise.resolve().then(() => { signal?.throwIfAborted(); return snapshot; }); },
-    load(reference: ToolReference, signal?: AbortSignal) {
-      return Promise.resolve().then(() => {
-        signal?.throwIfAborted();
-        const descriptor = snapshot.tools.find(tool => tool.reference.toolId === reference.toolId);
-        if (!descriptor || hashJson(descriptor.reference) !== hashJson(reference))
-          throw new ToolInputError('Collaboration tool reference belongs to a different definition or host grant.');
-        const tool = owned.find(tool => tool.name === descriptor.name);
-        if (!tool) throw new ToolInputError('Collaboration tool definition is unavailable.');
-        return tool;
-      });
-    }
-  });
+  return createToolCatalogSource({ sourceId: first.sourceId, bindingRevision: first.bindingRevision, tools });
 }
 
 export function createCollaborationTools(host: CollaborationToolHost): readonly CompiledToolDefinition[] {

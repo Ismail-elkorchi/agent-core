@@ -7,7 +7,7 @@ export type { CompiledToolDefinition } from './core/compiled.js';
 export * from './core/context.js';
 export { toolDefinitionHash, normalizeToolInvocationModes } from './core/contract.js';
 export * from './core/define.js';
-export { compactToolJsonSchema, defineJsonSchema, embedJsonSchema, type JsonSchemaValidator, type JsonSchemaValidationIssue } from './core/json-schema.js';
+export { defineJsonSchema, embedJsonSchema, type JsonSchemaValidator, type JsonSchemaValidationIssue } from './core/json-schema.js';
 export * from './core/definition.js';
 export * from './core/execute.js';
 export { describeError } from './core/errors.js';

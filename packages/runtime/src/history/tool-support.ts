@@ -1,6 +1,5 @@
 import * as z from 'zod';
 import {
-  compactToolJsonSchema,
   defineTool,
   type CompiledToolDefinition,
   type ToolExecutionContext
@@ -37,7 +36,6 @@ export function scopedTool(input: {
     implementationId: `agent-core.${input.name}.v1`,
     description: input.description,
     schema: input.schema,
-    transformJsonSchema: compactToolJsonSchema,
     ...(input.buildModelContent ? { buildModelContent: input.buildModelContent } : {}),
     outputSchema: z.json(),
     effectEnvelope: {

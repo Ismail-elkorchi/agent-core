@@ -5659,7 +5659,7 @@ function isContextActivationTool(tool: CompiledToolDefinition | undefined): bool
   return contextControlRole(tool) === 'activation';
 }
 function isContextMutationTool(tool: CompiledToolDefinition | undefined): boolean {
-  return contextControlRole(tool) === 'activation' || contextControlRole(tool) === 'state' || contextControlRole(tool) === 'catalog';
+  return isContextActivationTool(tool) || contextControlRole(tool) === 'catalog';
 }
 function isContextCheckpointTool(tool: CompiledToolDefinition): boolean {
   return contextControlRole(tool) !== undefined;

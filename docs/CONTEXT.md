@@ -235,14 +235,13 @@ loop. The runtime does not require periodic re-anchoring, reflection or summarie
 
 `context_transition` activates exact existing item revisions, original sources,
 excerpts and public artifacts. `sessionState` is an array of exact item
-references. Omitting it keeps the selection; `[]` selects no state. Saving a newer
-revision does not implicitly update selected references.
+references. Omitting it keeps the selection; `[]` selects no state. A save-only batch
+leaves selected revisions unchanged.
 
-Optional `operations` use the same conditional batch shape as saving. When present,
-the default `activateSaved: true` atomically saves and activates the admitted view,
-replacing selected references for touched items with new revisions and removing
-deleted items. Set `activateSaved` to `false` to preserve the explicitly supplied
-selection. Set `saveOnly: true` to save without changing the view; `owner` is then
+Optional `operations` atomically save and activate the admitted view, replacing
+selected references for touched items with new revisions and removing deleted
+items. Use `saveOnly: true` with only `reason`, `operations` and an optional
+`owner` to save without changing the view. An explicit owner is
 allowed for shared material. For example:
 
 ```json

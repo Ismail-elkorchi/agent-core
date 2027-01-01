@@ -47,11 +47,10 @@ Original observations and delivered model content have independent persistence i
 
 Narrative state is stored as addressable items with immutable revisions. Use
 `context_transition` for exact view activation and/or conditional
-create/replace/edit/remove batches. With `operations`, the default atomically
-commits the save and an admitted view; `activateSaved: false` preserves the
-supplied selection, and `saveOnly: true` saves without changing the view. A
-scheduled view receipt is not publication. New saves do not change the selected
-view, and a rejected separate activation does not undo them.
+create/replace/edit/remove batches. With `operations`, admission atomically commits
+the save and activates changed revisions. A scheduled view is still pending.
+Use `saveOnly: true` to save immediately without changing the selected view.
+A rejected separate activation does not undo that save.
 `ContextService.sessionState()` reads the selected view only.
 
 Use bounded list/search/read operations rather than hydrating all stored items.

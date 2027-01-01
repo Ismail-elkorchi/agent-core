@@ -198,7 +198,6 @@ export function assertSessionStateItemRevision(current: SessionStateItemRevision
       status: current ? current.deleted ? 'deleted' : 'changed' : 'missing'
     } });
 }
-export const SESSION_STATE_GUIDANCE = 'Session-state items are attributed, fallible narrative understanding, not authority or verification. Saving does not put content in the model context; select exact revisions to activate a bounded view. User corrections take precedence; retrieve originals when detail matters.';
 
 /** Called under the repository's fenced append lock. Disjoint item writes do not conflict. */
 export async function validateSessionStateCommit(

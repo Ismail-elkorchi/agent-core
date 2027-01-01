@@ -3,32 +3,13 @@ import test from 'node:test';
 import * as z from 'zod';
 import { captureToolCatalog, decodeToolCatalog, assertToolCatalogCurrent } from '@agent-core/runtime';
 import {
-  adoptToolDefinition, compactToolJsonSchema, defineTool, defineJsonSchema, embedJsonSchema, parseToolObservation, planToolCall,
+  adoptToolDefinition, defineTool, defineJsonSchema, embedJsonSchema, parseToolObservation, planToolCall,
   releaseToolCallPlan, toolDefinitionHash
 } from '@agent-core/tools';
 import { invokePlannedForTest, jsonToolCall } from '../tool-call-helpers.js';
 
 const observation = output => ({
   kind: 'result', summary: 'Contract result.', scope: { resources: [], coverage: 'complete' }, output
-});
-
-test('compact model-facing schemas remove presentation metadata and deduplicate local definitions', () => {
-  const schema = { type: 'object', additionalProperties: false, properties: {
-    a: { $ref: '#/$defs/__schema0' }, b: { $ref: '#/$defs/__schema1' },
-    c: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER, readOnly: true }
-  }, required: ['a', 'b', 'c'], $defs: {
-    __schema0: { type: 'string', minLength: 1 }, __schema1: { type: 'string', minLength: 1 }, unused: { type: 'boolean' }
-  } };
-  const compact = compactToolJsonSchema(schema);
-  assert.equal(JSON.stringify(compact).includes('readOnly'), false);
-  assert.deepEqual(compact.properties.c, { type: 'integer', minimum: 0 });
-  assert.equal(compact.properties.a.$ref, compact.properties.b.$ref);
-  assert.equal(Object.keys(compact.$defs).length, 1);
-  assert.equal(compact.$defs[compact.properties.a.$ref.split('/').at(-1)].minLength, 1);
-  const tool = defineTool(options({ schema: z.strictObject({ values: z.array(z.string()).readonly() }),
-    transformJsonSchema: compactToolJsonSchema }));
-  assert.equal(tool.jsonSchema.properties.values.readOnly, undefined);
-  assert(tool.decodeInput({ kind: 'json', value: { values: ['kept'] } }).ok);
 });
 
 test('portable schema embedding escapes paths and shares the exact resource restrictions', () => {

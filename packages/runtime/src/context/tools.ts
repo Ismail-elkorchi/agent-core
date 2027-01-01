@@ -5,7 +5,6 @@ import { grantContextControlTool } from './recovery.js';
 import { ContextInspectionSizeError, MAX_MANIFEST_BYTES, contextInspectionStartCursor, contextInspectionCursor, contextInspectionSchema } from './inspection.js';
 import { parseJsonObject, parseJsonValue, type JsonObject, type JsonValue } from '@agent-core/json';
 import {
-  compactToolJsonSchema,
   defaultToolModelContent,
   invalidToolInputObservation,
   updateToolObservation,
@@ -23,7 +22,7 @@ import { historyCutSchema, sourceSchema, sourceExcerptSchema } from '../history/
 import { scopedTool, scopePath, invocationIdentity } from '../history/tool-support.js';
 import { contextTransitionRequestSchema } from './schema.js';
 import { hashJson, decodeOwnedArtifactRef, PersistenceConflictError, type ArtifactRepository } from '@agent-core/persistence';
-import { SESSION_STATE_GUIDANCE, sessionStatePageSchema, sessionStateReadSchema, sessionStateSearchSchema, sessionStateOperationSchema, sessionStateOperationInputSchema, sessionStateItemRefSchema, plannedSessionStateRefs } from '../session/session-state.js';
+import { sessionStatePageSchema, sessionStateReadSchema, sessionStateSearchSchema, sessionStateOperationSchema, sessionStateOperationInputSchema, sessionStateItemRefSchema, plannedSessionStateRefs } from '../session/session-state.js';
 import type { HistorySourceExcerpt } from '../history/contracts.js';
 import type { ContextService } from './service.js';
 const jsonOutputSchema: z.ZodType<JsonValue> = z.json();
@@ -54,7 +53,6 @@ export function contextToolDefinitions(options: {
     ...selectionShape,
     owner: materialOwnerSchema.optional(),
     operations: operations.optional(),
-    activateSaved: z.boolean().default(true),
     saveOnly: z.boolean().optional()
   });
   const canonicalize = async (value: z.output<typeof updateSchema>, planning: ToolCanonicalizationContext) => {
@@ -64,55 +62,43 @@ export function contextToolDefinitions(options: {
     if (cut.sessionId !== origin.sessionId || cut.branchId !== origin.branchId)
       throw new Error('Context branch changed after the originating inference.');
     const identity = invocationIdentity(planning);
-    const batchOperations = value.operations?.map(operation => sessionStateOperationSchema.parse(operation));
-    if (value.saveOnly === true) {
-      if (!batchOperations) throw new ToolInputError('saveOnly requires operations.');
-      if (value.renewal !== undefined || value.outputReservation !== undefined || value.retain !== undefined ||
-          value.add !== undefined || value.release !== undefined || value.recentFrom !== undefined ||
-          value.excerpts !== undefined || value.sessionState !== undefined || value.materials !== undefined ||
-          value.skills !== undefined || value.artifacts !== undefined)
-        throw new ToolInputError('saveOnly cannot also change the selected view.');
-      const owner = value.owner ?? { kind: 'session' as const, sessionId: origin.sessionId, branchId: origin.branchId };
-      return { mode: 'save' as const, reason: value.reason, owner, idempotencyKey: identity, branchId: origin.branchId,
-        capturedHistoryCut: origin.capturedHistoryCut, inference: origin.inference, operations: batchOperations };
+    const { reason, owner, operations, saveOnly, ...view } = value;
+    const sessionOwner = { kind: 'session' as const, sessionId: origin.sessionId, branchId: origin.branchId };
+    const batch = operations && {
+      owner: owner ?? sessionOwner, idempotencyKey: identity, branchId: origin.branchId,
+      capturedHistoryCut: origin.capturedHistoryCut, inference: origin.inference,
+      operations: operations.map(operation => sessionStateOperationSchema.parse(operation))
+    };
+    if (saveOnly) {
+      if (!batch) throw new ToolInputError('saveOnly requires operations.');
+      if (Object.keys(view).length) throw new ToolInputError('saveOnly cannot also change the selected view.');
+      return { mode: 'save' as const, reason, batch, scope: batch.owner.kind === 'scope'
+        ? materialScope(batch.owner) : scopePath('session_state', origin.sessionId, origin.branchId) };
     }
-    if (value.owner !== undefined) throw new ToolInputError('owner requires saveOnly: true.');
-    if (!batchOperations && !value.activateSaved)
-      throw new ToolInputError('activateSaved=false requires operations.');
+    if (owner) throw new ToolInputError('owner requires saveOnly: true.');
     const window = await options.context.history.selectedContext(cut);
-    const batch = batchOperations ? { owner: { kind: 'session' as const, sessionId: origin.sessionId, branchId: origin.branchId },
-      idempotencyKey: identity, branchId: origin.branchId, capturedHistoryCut: origin.capturedHistoryCut,
-      inference: origin.inference, operations: batchOperations } : undefined;
-    const changed = batch ? plannedSessionStateRefs(batch) : undefined;
-    const { artifacts, activateSaved } = value;
-    const selection = await options.context.selectSources(cut, {
-      ...(value.sessionState === undefined ? {} : { sessionState: value.sessionState }),
-      ...(value.materials === undefined ? {} : { materials: value.materials }),
-      ...(value.skills === undefined ? {} : { skills: value.skills }),
-      ...(value.excerpts === undefined ? {} : { excerpts: value.excerpts }),
-      ...(value.recentFrom === undefined ? {} : { recentFrom: value.recentFrom }),
-      ...(value.retain === undefined ? {} : { retain: value.retain }),
-      ...(value.add === undefined ? {} : { add: value.add }),
-      ...(value.release === undefined ? {} : { release: value.release }),
-      ...(artifacts ? { artifacts: artifacts.map(value => {
+    const changed = batch && plannedSessionStateRefs(batch);
+    const { artifacts, renewal, outputReservation, ...sources } = view;
+    const selection = await options.context.selectSources(cut, { ...sources, ...(artifacts ? { artifacts: artifacts.map(value => {
       const ref = decodeOwnedArtifactRef(parseJsonObject(value.artifact));
       if (ref.visibility !== 'public') throw new Error('Only public artifacts may enter a selected view.');
       return value.representation === 'reference' ? { artifact: ref, representation: 'reference' as const }
         : { artifact: ref, representation: 'text' as const, ...(value.range ? { range: value.range } : {}) };
     }) } : {}) });
-    return { mode: 'activate' as const, ...value, cut, expectedWindowId: window?.windowId ?? null, identity,
+    return { mode: 'activate' as const, reason, cut,
+      ...(renewal === undefined ? {} : { renewal }),
+      ...(outputReservation === undefined ? {} : { outputReservation }),
+      expectedWindowId: window?.windowId ?? null, identity,
       ...(batch ? { batch } : {}),
-      selection: activateSaved && changed ? { ...selection,
+      selection: changed ? { ...selection,
         sessionState: [...(selection.sessionState ?? []).filter(ref => !changed.some(revision => revision.itemId === ref.itemId)), ...changed.filter(item => !item.deleted).map(({ itemId, revisionId }) => ({ itemId, revisionId }))] } : selection };
   };
   const observe = async (value: Awaited<ReturnType<typeof canonicalize>>, execution: ToolExecutionContext): Promise<ToolObservationInput<JsonValue>> => {
     if (value.mode === 'save') {
       try {
-        const receipt = await options.context.saveSessionState({ owner: value.owner, idempotencyKey: value.idempotencyKey,
-          branchId: value.branchId, capturedHistoryCut: value.capturedHistoryCut, inference: value.inference,
-          operations: value.operations });
+        const receipt = await options.context.saveSessionState(value.batch);
         return { kind: 'result', execution: { state: 'settled' },
-          scope: { resources: [value.owner.kind === 'scope' ? materialScope(value.owner) : scopePath('session_state', value.owner.sessionId, value.owner.branchId)], coverage: 'complete' },
+          scope: { resources: [value.scope], coverage: 'complete' },
           summary: 'Narrative changes durably saved; the active view is unchanged.', output: parseJsonValue(receipt) };
       } catch (error) {
         return stateToolRejection(error, `${prefix}_transition`);
@@ -148,18 +134,17 @@ export function contextToolDefinitions(options: {
   const viewTool = defineTool({
     name: `${prefix}_transition`,
     implementationId: 'agent-core.context-transition.v3',
-    description: `${SESSION_STATE_GUIDANCE} Update the context view and/or narrative state. operations saves a conditional batch: by default the saved revisions are activated atomically with the view (activateSaved=false keeps the supplied selection unchanged), or saveOnly=true stores them without changing the active view (owner optional). Without operations, activate exact existing revisions and sources. retain/add/release edit complete originals; excerpts, sessionState, materials, skills and artifacts select exact existing material. renewal starts a new provider continuation. outputReservation proposes a bounded output allowance within host policy. A scheduled successor requires admission before publication.`,
+    description: 'Select exact sources and revisions. retain replaces optional originals. Use add/release to edit complete exchanges. Do not combine retain with release or recentFrom. Active accepted inputs stay protected. Conditional operations save and activate touched revisions atomically on admission, removing deleted items. With saveOnly=true supply only reason, operations and optional owner to save immediately without changing the view. renewal starts a new provider continuation. outputReservation proposes a bounded output allowance. Narrative items are fallible. User corrections take precedence. Retrieve originals for evidence. Unresolved work does not authorize action after unrelated requests.',
     schema: updateSchema,
     outputSchema: jsonOutputSchema,
-    transformJsonSchema: compactToolJsonSchema,
     effectEnvelope: { accesses: [{ mode: 'read', scope: 'session_state' }, { mode: 'read', scope: 'materials' }, { mode: 'read', scope: 'skills' }, { mode: 'read', scope: 'artifacts' }, { mode: 'write', scope: 'context' }, { mode: 'write', scope: 'session_state' }, { mode: 'write', scope: 'materials' }],
       lockScopes: ['context', 'session_state', 'materials'] },
     canonicalizeInput: canonicalize,
     deriveEffects(value) {
       if (value.mode === 'save') {
-        const scope = value.owner.kind === 'scope' ? materialScope(value.owner) : scopePath('session_state', value.capturedHistoryCut.sessionId, value.branchId);
-        return { accesses: [{ mode: 'write' as const, scope }, ...(value.operations.some(operation => operation.kind === 'edit') ? [{ mode: 'read' as const, scope }] : [])],
-          lockScopes: [scope], recovery: { kind: 'buffered_mutation' as const, transactionId: value.idempotencyKey,
+        const { scope, batch } = value;
+        return { accesses: [{ mode: 'write' as const, scope }, ...(batch.operations.some(operation => operation.kind === 'edit') ? [{ mode: 'read' as const, scope }] : [])],
+          lockScopes: [scope], recovery: { kind: 'buffered_mutation' as const, transactionId: batch.idempotencyKey,
             reconcilerId: 'agent-core.session-state-save.v1', authority: scope } };
       }
       const contextScope = scopePath('context', value.cut.sessionId, value.cut.branchId);
@@ -167,7 +152,7 @@ export function contextToolDefinitions(options: {
       const accesses = [...scopes.map(scope => ({ mode: 'write' as const, scope })),
         ...(value.selection.sessionState?.length || value.batch?.operations.some(operation => operation.kind === 'edit')
           ? [{ mode: 'read' as const, scope: scopePath('session_state', value.cut.sessionId, value.cut.branchId) }] : []),
-        ...(value.selection.materials ?? []).map(item => ({ mode: 'read' as const, scope: `materials/${encodeURIComponent(JSON.stringify(item.owner))}` })),
+        ...(value.selection.materials ?? []).map(item => ({ mode: 'read' as const, scope: materialScope(item.owner) })),
         ...(value.selection.skills ?? []).map(item => ({ mode: 'read' as const, scope: `skills/${encodeURIComponent(item.scopeId)}` })),
         ...(value.selection.artifacts ?? []).map(item => ({ mode: 'read' as const, scope: artifactScope(item.artifact.artifactId) }))];
       return { accesses: [...new Map(accesses.map(access => [`${access.mode}:${access.scope}`, access])).values()], lockScopes: scopes,

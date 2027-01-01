@@ -84,11 +84,11 @@ export function resolveOutputReservation(configured: number, policy: OutputReser
   return reservation;
 }
 
-export type ContextControlRole = 'read' | 'state' | 'activation' | 'catalog';
+export type ContextControlRole = 'read' | 'activation' | 'catalog';
 const controlGrants = new WeakMap<ToolDefinition, ContextControlRole>();
 /** Explicit host grant bound to this exact compiled definition, never its self-declared name or ID. */
 export function grantContextControlTool<T extends CompiledToolDefinition>(tool: T, role: ContextControlRole): T {
-  if (!['read', 'state', 'activation', 'catalog'].includes(role)) throw new TypeError('Invalid context control role.');
+  if (!['read', 'activation', 'catalog'].includes(role)) throw new TypeError('Invalid context control role.');
   if (role === 'read' && !tool.effectEnvelope.accesses.every(access => access.mode === 'read' &&
       ['context', 'history', 'session_state', 'materials', 'skills', 'tool_catalog'].includes(access.scope)))
     throw new TypeError('Context control reads require read-only context, history, session-state, material, skill or tool-catalog effects.');

@@ -1,6 +1,6 @@
 import type { ToolContent } from './definition.js';
 import * as z from 'zod';
-import { parseJsonObject, parseJsonValue, type JsonObject, type JsonValue } from '@agent-core/json';
+import { parseJsonObject, parseJsonValue, type JsonValue } from '@agent-core/json';
 import type { ToolCanonicalizationContext, ToolExecutionContext } from './context.js';
 import type {
   ToolExecutionBinding,
@@ -33,8 +33,6 @@ interface ToolOptions<Schema extends z.ZodType, TCanonicalInput, TOutput> {
   description: string;
   promptGuide?: ToolPromptGuide;
   schema: Schema;
-  /** Optional model-facing schema transform; validation still uses `schema`. */
-  transformJsonSchema?: (schema: JsonObject) => JsonObject;
   outputSchema: z.ZodType<TOutput>;
   invocationModes?: readonly ToolInvocationMode[];
   textInput?: Omit<ToolTextInputDefinition<z.output<Schema>>, 'decode'> & {
@@ -111,22 +109,12 @@ export function defineTool<Schema extends z.ZodType, TCanonicalInput, TOutput>(
     implementationId: definition.implementationId,
     description: definition.description,
     ...(definition.promptGuide ? { promptGuide: definition.promptGuide } : {}),
-    jsonSchema: parseJsonObject(
-      definition.transformJsonSchema
-        ? definition.transformJsonSchema(parseJsonObject(exportToolJsonSchema(schema, true), {
-            maxDepth: 64,
-            maxCollectionEntries: 50_000,
-            maxStringBytes: 1_000_000,
-            maxTotalBytes: 4_000_000
-          }))
-        : exportToolJsonSchema(schema, true),
-      {
-        maxDepth: 64,
-        maxCollectionEntries: 50_000,
-        maxStringBytes: 1_000_000,
-        maxTotalBytes: 4_000_000
-      }
-    ),
+    jsonSchema: parseJsonObject(exportToolJsonSchema(schema, true), {
+      maxDepth: 64,
+      maxCollectionEntries: 50_000,
+      maxStringBytes: 1_000_000,
+      maxTotalBytes: 4_000_000
+    }),
     outputSchema,
     outputJsonSchema: compileOutputJsonSchema(outputSchema),
     invocationModes: normalizeToolInvocationModes(definition.invocationModes),
