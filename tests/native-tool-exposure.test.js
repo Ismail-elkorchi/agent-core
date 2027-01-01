@@ -86,7 +86,7 @@ function simpleTool(name, services) {
 }
 
 test('native discovery preserves exact host control grants and the registered orchestration definition eagerly', async () => {
-  const controls = ['read', 'state', 'activation'].map(role => grantContextControlTool(simpleTool(`host_${role}`), role));
+  const controls = ['read', 'activation'].map(role => grantContextControlTool(simpleTool(`host_${role}`), role));
   const catalogControls = createToolCatalogTools({ catalog: new ToolCatalog({ tools: [] }) });
   const program = simpleTool('host_composition', ['programExecution']);
   const spoof = simpleTool('run_program');

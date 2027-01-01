@@ -21,7 +21,7 @@ export function createToolCatalogTools(options: { readonly catalog: ToolCatalog 
   const scope = (ownerId: string) => `tool_catalog/${encodeURIComponent(ownerId)}`;
   const tools = [
     defineTool({ name: 'tool_catalog_discover', implementationId: 'agent-core.tool-catalog-discover/1',
-      description: 'Discover deferred inventory or page target=selection for every currently selected exact reference, including unavailable ones. Returns bounded metadata, not invocation permission. Continue with nextOffset and expectedRevision. Use tool_catalog_select to replace the complete selection for a later admitted request.',
+      description: 'Find deferred tools by query or list loaded references with target=selection (includes unavailable selections). Page with nextOffset and expectedRevision. Use tool_catalog_select to load tools.',
       schema: discovery, outputSchema: z.json(),
       effectEnvelope: { accesses: [{ mode: 'read', scope: 'tool_catalog' }], lockScopes: [] },
       canonicalizeInput: value => ({ request: value, ownerId: catalog.selection().ownerId }),
@@ -36,7 +36,7 @@ export function createToolCatalogTools(options: { readonly catalog: ToolCatalog 
       }
     }),
     defineTool({ name: 'tool_catalog_select', implementationId: 'agent-core.tool-catalog-select/1',
-      description: 'Replace the complete branch-owned selection with up to 256 exact discovered references; an empty array unloads all deferred definitions. Unlisted tools are removed. Newly selected definitions are loaded atomically, then require successor request admission before calls. Selection grants no invocation authority. To shrink schema cost, retain only the needed exact references.',
+      description: 'Replace the full selection with exact discovered references for the next admitted request. Include references to keep. [] unloads all. Selection grants no execution authority.',
       schema: z.strictObject({ references: z.array(reference).max(TOOL_CATALOG_LIMITS.selectionReferences), expectedSelectionRevision: z.string().min(1).max(1024) }),
       outputSchema: z.json(),
       effectEnvelope: { accesses: [{ mode: 'write', scope: 'tool_catalog' }], lockScopes: ['tool_catalog'] },

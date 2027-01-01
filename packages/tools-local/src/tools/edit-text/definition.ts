@@ -19,7 +19,7 @@ export const editTextTool = defineTool({
   description:
     'Atomically replace exact half-open Unicode-scalar ranges in one or more rooted UTF-8 text files.',
   promptGuide:
-    'Ranges use one-based lines and one-based Unicode-scalar columns with an excluded end position. Supply the exact complete-file SHA-256 and exact expected text for every replacement. Ranges must not overlap. Replacement text is inserted literally, including any explicit newline changes.',
+    'Use nonoverlapping ranges with one-based lines and Unicode-scalar columns, end exclusive. Supply whole-file SHA-256 and exact expected text. Replacements include literal newlines.',
   schema: editTextInputSchema,
   outputSchema: editTextOutputSchema,
   buildModelContent: buildMutationContent,

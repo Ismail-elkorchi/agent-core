@@ -497,7 +497,7 @@ test('recovery sees the current request independently of a twelve-item inventory
   assert.equal(presented.inventory.coverage, 'partial');
   assert.ok(presented.inventory.cursor);
   assert.equal(presented.sessionState.authority, 'fallible_model_interpretation');
-  assert.ok(presented.toolNames.includes('history_search'));
+  assert.ok(presented.toolNames.includes('history_find'));
 
   assert.equal(f.effects(), 0);
 });
@@ -921,7 +921,7 @@ for (const granted of [false, true]) {
 
 test('host request limit remains durable across restart', async () => {
   const f = await fixture();
-  f.recover(() => call('history_latest', { maxBytes: 4096 }));
+  f.recover(() => call('history_find', { maxBytes: 4096 }));
   const options = { ...f.options(), contextControlPolicy: { requestsPerBoundary: 1 } };
   const first = await new AgentRuntime(options).run({ runId: 'one-control-request', task: 'Preserve work.' }).result;
   assert.equal(first.terminal, undefined);

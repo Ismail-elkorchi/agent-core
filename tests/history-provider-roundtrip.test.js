@@ -30,8 +30,12 @@ test('all adapters preserve optional history references through search, read and
   });
   const tools = [...createHistoryTools({ history }), ...context.toolDefinitions()];
   const policy = { allowedRisks: ['read', 'write'] };
+  const find = tools.find(tool => tool.name === 'history_find');
+  assert.deepEqual(Object.keys(find.jsonSchema.properties).sort(), ['cursor', 'filter', 'limit', 'maxBytes', 'query']);
+  const recent = await invokeToolCall(jsonToolCall('history_find', {}), tools, { policy });
+  assert.equal(recent.output.items[0].text, 'original request');
   const search = await invokeToolCall(
-    jsonToolCall('history_search', { query: 'original' }),
+    jsonToolCall('history_find', { query: 'original' }),
     tools,
     { policy }
   );
@@ -80,16 +84,16 @@ test('all adapters preserve optional history references through search, read and
   }
   const presented = JSON.parse(
     tools
-      .find((t) => t.name === 'history_search')
+      .find((t) => t.name === 'history_find')
       .buildModelContent({
         observation: search,
         input: {},
-        call: jsonToolCall('history_search')
+        call: jsonToolCall('history_find')
       })[0].text
   );
   assert.equal(presented.items, undefined);
   const searchContent = tools
-    .find((t) => t.name === 'history_search')
+    .find((t) => t.name === 'history_find')
     .buildModelContent({ observation: search });
   assert.deepEqual(JSON.parse(searchContent[1].text).source, source);
   assert.equal(searchContent[2].text, search.output.items[0].text);
@@ -155,15 +159,11 @@ test('a bounded empty history search does not imply absence from unscanned histo
     await sessions.appendInput(session, { runId: `r-${i}`, task });
   const history = new HistoryReader({ repository: sessions, session });
   const tools = createHistoryTools({ history });
-  const result = await invokeToolCall(
-    jsonToolCall('history_search', { query: 'absent', maxScanned: 1 }),
-    tools,
-    { policy: { allowedRisks: ['read'] } }
-  );
+  const result = { kind: 'result', output: await history.search({ query: 'absent', maxScanned: 1 }) };
   assert.equal(result.output.coverage, 'partial');
   assert.equal(result.output.items.length, 0);
   const parts = tools
-    .find((t) => t.name === 'history_search')
+    .find((t) => t.name === 'history_find')
     .buildModelContent({ observation: result });
   assert.match(serializeToolModelContent(parts), /No match in the scanned portion/);
   assert.equal(JSON.parse(parts[0].text).cursor, result.output.cursor);
@@ -177,7 +177,7 @@ test('an insufficient history result budget is an actionable settled read failur
   await sessions.appendInput(session, { runId: 'run', task: 'needle' });
   const history = new HistoryReader({ repository: sessions, session });
   const result = await invokeToolCall(
-    jsonToolCall('history_search', { query: 'needle', maxBytes: 1 }),
+    jsonToolCall('history_find', { query: 'needle', maxBytes: 1 }),
     createHistoryTools({ history }),
     { policy: { allowedRisks: ['read'] } }
   );

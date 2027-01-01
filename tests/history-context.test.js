@@ -134,7 +134,7 @@ for (const kind of ['memory', 'jsonl']) {
       });
       assert(page.items.length > 0);
       assert(page.bytes <= 2200);
-      const search = createHistoryTools({ history }).find((tool) => tool.name === 'history_search');
+      const search = createHistoryTools({ history }).find((tool) => tool.name === 'history_find');
       const content = await search.buildModelContent({ observation: { kind: 'result', output: page } });
       assert.equal(page.bytes, Buffer.byteLength(serializeToolModelContent(content)));
       for (const item of page.items) {

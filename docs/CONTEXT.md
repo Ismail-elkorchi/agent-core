@@ -8,6 +8,17 @@ conversation, structured classification, and read-only monitoring.
 
 ## Original history and selected attention
 
+The model uses `history_find` with a literal `query` to search, or without a
+query for newest-first retrieval. With neither query nor filter, it returns
+recent user contributions. Repeat the same query and filter with the returned
+cursor for the next page. The model controls `limit` and `maxBytes`. The reader
+owns index and scan budgets. Partial coverage cannot establish absence.
+
+Pass an exact source from a result to `history_read` with optional UTF-8 byte
+offset, output budget and neighbor count. The runtime captures the branch cut
+during planning. Host callers can still specify explicit history cuts and scan
+budgets through the reader API.
+
 Construct `HistoryReader` with the session repository and descriptor. Supply the
 run event and artifact repositories to include authoritative output that committed
 before its session copy. Session copies and run events resolve to one source

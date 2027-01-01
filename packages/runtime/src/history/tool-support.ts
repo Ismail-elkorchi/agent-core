@@ -7,17 +7,6 @@ import {
 import { parseJsonObject, parseJsonValue, type JsonObject } from '@agent-core/json';
 
 export { sourceSchema } from './schema.js';
-export const queryShape = {
-  cursor: z.string().max(4096).optional(),
-  limit: z.number().int().min(1).max(100).optional(),
-  maxBytes: z
-    .number()
-    .int()
-    .min(1)
-    .max(256 * 1024)
-    .optional(),
-  maxScanned: z.number().int().min(1).max(1000).optional()
-};
 
 export function scopedTool(input: {
   readonly name: string;

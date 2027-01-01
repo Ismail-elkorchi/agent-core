@@ -94,6 +94,7 @@ export { createResourceReportTool, readPendingResourceReports, readResourceRelea
 export type { ProgramToolDescription, ProgramRunnerInput, ProgramRunnerResult, RuntimeProgramRunner, ProgramExecutionHost } from './orchestration/program-contracts.js';
 
 export * from './run/tool-discovery.js';
+export { composeSessionToolCatalog } from './session/compose-catalog.js';
 export { SessionToolCatalogSelectionStore } from './session/tool-catalog.js';
 
 export { programResultSchema } from './orchestration/program-result.js';

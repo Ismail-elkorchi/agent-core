@@ -38,6 +38,8 @@ test('prompt compilation separates background data from instructions and the cur
   assert.match(context.content, /background context, not a new user request/);
   assert.match(context.content, /sourceKind="external"/);
   assert.match(context.content, /integrity="verified"/);
+  assert.match(context.content, /representation="excerpt"/);
+  assert.doesNotMatch(context.content, / media="text\/plain"/);
   assert.match(context.content, /&lt;\/context&gt;/);
   assert.doesNotMatch(context.content, /<instruction role="system">/);
   assert.deepEqual(messages.slice(3), [
@@ -85,6 +87,7 @@ test('selected state is shared reference material and fresh requests contain onl
   assert.deepEqual(first.slice(2), second.slice(2));
   assert.match(second[1].content, /Corrected understanding/);
   assert.match(second[1].content, /sourceKind="generated"/);
+  assert.doesNotMatch(second[1].content, / representation="full"/);
   assert.doesNotMatch(JSON.stringify(second), /Superseded understanding/);
   assert.equal(second.filter(m => m.content.includes('Corrected understanding')).length, 1);
 });

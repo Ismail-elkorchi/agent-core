@@ -134,7 +134,7 @@ export function contextToolDefinitions(options: {
   const viewTool = defineTool({
     name: `${prefix}_transition`,
     implementationId: 'agent-core.context-transition.v3',
-    description: 'Select exact sources and revisions. retain replaces optional originals. Use add/release to edit complete exchanges. Do not combine retain with release or recentFrom. Active accepted inputs stay protected. Conditional operations save and activate touched revisions atomically on admission, removing deleted items. With saveOnly=true supply only reason, operations and optional owner to save immediately without changing the view. renewal starts a new provider continuation. outputReservation proposes a bounded output allowance. Narrative items are fallible. User corrections take precedence. Retrieve originals for evidence. Unresolved work does not authorize action after unrelated requests.',
+    description: 'Select exact sources and revisions. retain replaces optional original sources. Use add/release to edit complete exchanges. Do not combine retain with release or recentFrom. Active accepted inputs remain protected. Conditional operations save and activate touched revisions atomically on admission, removing deleted items. With saveOnly=true supply only reason, operations and optional owner to save immediately without changing the view. renewal starts a new provider continuation. outputReservation proposes a bounded output allowance. Narrative items are fallible. User corrections take precedence. Retrieve originals for evidence. Unresolved work does not authorize action after unrelated requests.',
     schema: updateSchema,
     outputSchema: jsonOutputSchema,
     effectEnvelope: { accesses: [{ mode: 'read', scope: 'session_state' }, { mode: 'read', scope: 'materials' }, { mode: 'read', scope: 'skills' }, { mode: 'read', scope: 'artifacts' }, { mode: 'write', scope: 'context' }, { mode: 'write', scope: 'session_state' }, { mode: 'write', scope: 'materials' }],
@@ -199,7 +199,7 @@ export function contextToolDefinitions(options: {
     scopedTool({
       name: `${prefix}_inspect`,
       description:
-        'Inspect the live selected sources at a captured boundary, including recent exchanges, protected input and native prefix dependencies. Source references can be passed unchanged to context_transition add/release. maxBytes bounds successful delivered JSON, including bookkeeping and cursor. Size errors provide measured bounds and cut-pinned retry arguments when supported. Continue with cursor for more sources. Capacity describes the last admitted request, not later tool results. Operational capability and owner-budget details are not included in this source page. No periodic inspection is required.',
+        'Inspect selected sources, protected inputs and native dependencies. Pass exact sources to context_transition add/release. maxBytes covers the full page. Continue with cursor. Capacity reflects the last admitted request. Inspect only when needed.',
       schema: contextInspectionSchema,
       mode: 'read',
       root: 'context',
