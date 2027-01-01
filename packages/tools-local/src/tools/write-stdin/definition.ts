@@ -16,7 +16,7 @@ export const writeStdinTool = defineTool({
   name: 'write_stdin',
   implementationId: 'agent-core.write-stdin.v1',
   description:
-    'Send input, close stdin or wait for an exec_command process. Prefer a long wait to repeated short polls.',
+    'Send input, close stdin or wait for output or termination of an exec_command process.',
   schema: writeStdinInputSchema,
   outputSchema: writeStdinOutputSchema,
   buildModelContent: buildProcessContent,
