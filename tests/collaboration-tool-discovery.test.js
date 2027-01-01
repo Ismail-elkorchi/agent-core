@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ToolCatalog, InMemoryToolCatalogSelectionStore } from '@agent-core/tools';
+import { ToolCatalog, ToolInputError, InMemoryToolCatalogSelectionStore } from '@agent-core/tools';
 import { createCollaborationToolHost, createCollaborationTools, createCollaborationToolSource } from '@agent-core/runtime';
 
 function source(capabilities = { toolNames: ['read_files'] }) {
@@ -31,7 +31,7 @@ test('collaboration catalog loads only exact selected schemas and restores the s
   assert.deepEqual((await restored.refresh()).map(tool => tool.name), ['collaboration_start']);
   const changed = source({ toolNames: [] });
   assert.equal(changed.id, original.id);
-  await assert.rejects(changed.load(reference), /different definition or host grant/);
+  await assert.rejects(changed.load(reference), ToolInputError);
   assert.deepEqual(await new ToolCatalog({ sources: [changed], selectionStore: store }).refresh(), []);
 });
 
