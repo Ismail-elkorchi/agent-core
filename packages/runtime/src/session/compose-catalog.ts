@@ -29,7 +29,7 @@ export function composeSessionToolCatalog(options: {
     catalog: new ToolCatalog({ tools: eager, selectionStore: options.selectionStore,
       sources: [...sources, ...(options.sources ?? [])] }),
     directory: deferred.length
-      ? `tool_catalog_discover → tool_catalog_select: ${deferred.map(tool => tool.name).join(', ')}`
+      ? `tool_catalog_select load: ${deferred.map(tool => tool.name).join(', ')}`
       : ''
   };
 }

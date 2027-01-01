@@ -50,19 +50,19 @@ async function fixture({ accounting = 'counted', allowedRisks = ['read', 'write'
     deriveEffects: () => ({ accesses: [{ mode: 'write', scope: 'domain' }], lockScopes: ['domain'], recovery: { kind: 'unknown' } }),
     invoke: async () => { effects++; return { kind: 'result', output: toolOutput(effects), summary: 'Written', scope: { resources: ['domain'], coverage: 'complete' } }; }
   });
-  const options = maxSourceBytes => {
+  const options = (maxSourceBytes, reservation) => {
     const context = new ContextService({ repository: sessions, session: descriptor, history, artifacts,
       policy: { maxSourceBytes, historyRead: { history, isAvailable: () => true } } });
     return { provider, model: 'fixture', context, contextRenewal: { automatic: true },
       repositories: { events, artifacts, session: { repository: sessions, descriptor } },
-      tools: [domain, ...context.toolDefinitions(), ...createHistoryTools({ history })],
+      tools: [domain, ...context.toolDefinitions({ reservation }), ...createHistoryTools({ history })],
       toolPolicy: { allowedRisks }, toolBoundary: { authorizationPolicyId: 'recovery-test', executionTargetId: 'recovery-test' },
       maxOutputTokens: 512,
       inferenceService: new InferenceService({ provider, artifacts, repository: inferenceRepository, ...(budget ? { budget } : {}) }) };
   };
   const seed = await new AgentRuntime({ ...options(100000), tools: [], contextRenewal: { automatic: false } }).run({ runId: 'seed', task: 'Old optional evidence: ' + 'x'.repeat(sourceBytes) }).result;
   assert.equal(seed.terminal?.executionStatus, 'completed');
-  const result = { options: () => options(sourceBound), provider, requests, events, artifacts, history, sessions, descriptor, inferenceRepository,
+  const result = { options: reservation => options(sourceBound, reservation), provider, requests, events, artifacts, history, sessions, descriptor, inferenceRepository,
     effects: () => effects, recover: value => { recover = value; },
     recoveryRequests: () => requests.filter(request => request.messages.some(item => item.role === 'user' && item.content.includes(marker))) };
   if (accounting === 'counted') countedCheckpoint(result);
@@ -935,7 +935,8 @@ for (const authorized of [false, true]) {
   test(`window output reservation choice is ${authorized ? 'host authorized and exact' : 'rejected for fixed allowance'}`, async () => {
     const f = await fixture();
     f.recover(() => call('context_transition', { reason: 'Choose bounded output for the successor.', retain: [], outputReservation: 256 }));
-    const result = await new AgentRuntime({ ...f.options(), ...(authorized ? { outputReservationPolicy: { minimum: 128, maximum: 512 } } : {}) })
+    const policy = authorized ? { minimum: 128, maximum: 512 } : undefined;
+    const result = await new AgentRuntime({ ...f.options(policy), outputReservationPolicy: policy })
       .run({ runId: `output-choice-${authorized}`, task: 'Preserve work.' }).result;
     const window = await f.history.selectedContext();
     if (authorized) {
@@ -970,7 +971,7 @@ test('an authorized lower reservation cannot publish a successor that still exce
       providerInputTokens: old ? profile.limits.contextTokens - (checkpoint ? 600 : 3400) : profile.limits.contextTokens + 1 });
   };
   f.recover(() => call('context_transition', { reason: 'Try a lower output reservation.', retain: [], outputReservation: 256 }));
-  const result = await new AgentRuntime({ ...f.options(), outputReservationPolicy: { minimum: 128, maximum: 512 } })
+  const result = await new AgentRuntime({ ...f.options({ minimum: 128, maximum: 512 }), outputReservationPolicy: { minimum: 128, maximum: 512 } })
     .run({ runId: 'oversized-lower-reservation', task: 'Keep original sources until a successor fits.' }).result;
   assert.equal(result.state, 'suspended');
   assert.equal(await f.history.selectedContext(), undefined);

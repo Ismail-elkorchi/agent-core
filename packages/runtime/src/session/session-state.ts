@@ -122,16 +122,27 @@ export const sessionStateItemContentSchema = z.strictObject({
   text: wellFormedStateTextSchema.min(1), sources: z.array(sourceSchema).max(256).readonly().optional()
 }).readonly();
 const expected = { itemId: id, expectedRevisionId: id };
-const sessionStateItemContentInputSchema = sessionStateItemContentSchema.unwrap().extend({artifactSources:z.array(materialArtifactSourceInputSchema).max(256).readonly().optional(),subject:materialSubjectInputSchema.optional()});
-export const sessionStateOperationInputSchema = z.discriminatedUnion('kind', [
-  sessionStateItemContentInputSchema.extend({ kind: z.literal('create') }),
-  sessionStateItemContentInputSchema.extend({ kind: z.literal('replace'), ...expected }),
-  z.strictObject({ kind: z.literal('edit'), ...expected, edits: z.array(z.strictObject({
-    offset: z.int().nonnegative(), bytes: z.int().nonnegative(), text: wellFormedStateTextSchema
-  }).readonly()).min(1).max(256).readonly() }).readonly(),
-  z.strictObject({ kind: z.literal('remove'), ...expected }).readonly()
-]);
-export const sessionStateOperationSchema = sessionStateOperationInputSchema.transform((value):SessionStateOperation=>{
+const operationContent = sessionStateItemContentSchema.unwrap().extend({
+  artifactSources: z.array(materialArtifactSourceInputSchema).max(256).readonly().optional(),
+  subject: materialSubjectInputSchema.optional()
+});
+export function stateOperationInput(shared: boolean, artifactProvenance: boolean) {
+  const content = operationContent.omit(artifactProvenance ? {} : { artifactSources: true }).extend({
+    dependencies: shared ? operationContent.shape.dependencies : z.array(sessionStateItemRefSchema).max(256).readonly().optional()
+  });
+  return operationUnion(content);
+}
+function operationUnion<T extends z.ZodRawShape>(content: z.ZodObject<T>) {
+  return z.discriminatedUnion('kind', [
+    content.extend({ kind: z.literal('create') }),
+    content.extend({ kind: z.literal('replace'), ...expected }),
+    z.strictObject({ kind: z.literal('edit'), ...expected, edits: z.array(z.strictObject({
+      offset: z.int().nonnegative(), bytes: z.int().nonnegative(), text: wellFormedStateTextSchema
+    }).readonly()).min(1).max(256).readonly() }).readonly(),
+    z.strictObject({ kind: z.literal('remove'), ...expected }).readonly()
+  ]);
+}
+export const sessionStateOperationSchema = operationUnion(operationContent).transform((value):SessionStateOperation=>{
   if(value.kind!=='create'&&value.kind!=='replace')return value;
   const {artifactSources,subject,...rest}=value;
   return Object.freeze({...rest,...(subject===undefined?{}:{subject:materialSubjectSchema.parse(subject)}),

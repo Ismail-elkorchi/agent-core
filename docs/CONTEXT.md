@@ -6,6 +6,16 @@ of these services requires a workspace, a document, a planner, or a verification
 pass. The minimal compositions in `tests/context-neutrality.test.js` exercise
 conversation, structured classification, and read-only monitoring.
 
+## Model capabilities
+
+Build context tools with `context.toolDefinitions({ reservation })`, passing the runtime's
+output reservation policy. Only adjustable policies expose `outputReservation`.
+Shared owner and material selection fields require both a material repository and
+grant provider. Without them, narrative dependencies use local item and revision
+references. Planning binds these to the originating session and branch. Shared
+dependencies require the qualified owner. Artifact provenance requires transfer
+authorization and an artifact authority. Skill selection requires a skill catalog.
+
 ## Original history and selected attention
 
 The model uses `history_find` with a literal `query` to search, or without a

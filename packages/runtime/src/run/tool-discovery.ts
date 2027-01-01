@@ -6,11 +6,21 @@ import * as z from 'zod';
 const catalogControls = new WeakMap<ToolCatalog, readonly CompiledToolDefinition[]>();
 const controls = new WeakMap<ToolDefinition, { readonly catalog: ToolCatalog; readonly mode: 'read' | 'write' }>();
 
-const reference = z.strictObject({ sourceId: z.string().min(1).max(1024), toolId: z.string().min(1).max(1024),
-  revision: z.string().min(1).max(1024), bindingRevision: z.string().min(1).max(1024) });
-const discovery = z.strictObject({ target: z.enum(['inventory', 'selection']).optional(), query: z.string().max(4096).optional(), offset: z.int().nonnegative().optional(),
-  limit: z.int().min(1).max(TOOL_CATALOG_LIMITS.discoveryItems).optional(), maxBytes: z.int().min(1024).max(TOOL_CATALOG_LIMITS.discoveryBytes).optional(),
-  expectedRevision: z.string().min(1).max(1024).optional() });
+const id = z.string().min(1).max(1024);
+const reference = z.strictObject({ sourceId: id, toolId: id, revision: id, bindingRevision: id });
+const references = z.array(reference).max(TOOL_CATALOG_LIMITS.selectionReferences);
+const selectionInput = z.strictObject({
+  load: z.array(id).min(1).max(TOOL_CATALOG_LIMITS.selectionReferences).optional(),
+  references: references.optional(),
+  expectedSelectionRevision: id.optional()
+});
+const selectedPlan = z.strictObject({ references, expectedSelectionRevision: id, ownerId: z.string(), operationId: z.string() });
+const discovery = z.strictObject({
+  target: z.enum(['inventory', 'selection']).optional(), query: z.string().max(4096).optional(),
+  cursor: z.strictObject({ offset: z.int().nonnegative(), revision: id }).optional(),
+  limit: z.int().min(1).max(TOOL_CATALOG_LIMITS.discoveryItems).optional(),
+  maxBytes: z.int().min(1024).max(TOOL_CATALOG_LIMITS.discoveryBytes).optional()
+});
 
 /** Catalog controls alter selection only. Tool invocation always uses the admitted request catalog. */
 export function createToolCatalogTools(options: { readonly catalog: ToolCatalog }) {
@@ -20,8 +30,8 @@ export function createToolCatalogTools(options: { readonly catalog: ToolCatalog 
   catalog.reserveNames(['tool_catalog_discover', 'tool_catalog_select']);
   const scope = (ownerId: string) => `tool_catalog/${encodeURIComponent(ownerId)}`;
   const tools = [
-    defineTool({ name: 'tool_catalog_discover', implementationId: 'agent-core.tool-catalog-discover/1',
-      description: 'Find deferred tools by query or list loaded references with target=selection (includes unavailable selections). Page with nextOffset and expectedRevision. Use tool_catalog_select to load tools.',
+    defineTool({ name: 'tool_catalog_discover', implementationId: 'agent-core.tool-catalog-discover/2',
+      description: 'Find deferred tools by query or list loaded references with target=selection (includes unavailable selections). Repeat the same query and target with cursor for more.',
       schema: discovery, outputSchema: z.json(),
       effectEnvelope: { accesses: [{ mode: 'read', scope: 'tool_catalog' }], lockScopes: [] },
       canonicalizeInput: value => ({ request: value, ownerId: catalog.selection().ownerId }),
@@ -29,25 +39,52 @@ export function createToolCatalogTools(options: { readonly catalog: ToolCatalog 
         lockScopes: [], recovery: { kind: 'unknown' as const } }),
       async invoke(value, context) {
         if (catalog.selection().ownerId !== value.ownerId) throw new ToolInputError('Tool catalog branch changed after authorization.');
-        const output = await catalog.discover(value.request, context.signal);
+        const { cursor, ...request } = value.request;
+        const { nextOffset, revision, offset, ...page } = await catalog.discover({ ...request,
+          ...(cursor && { offset: cursor.offset, expectedRevision: cursor.revision }) }, context.signal);
+        // Repack the two paging fields as one cursor within the original page byte bound.
+        const output = nextOffset === undefined ? page : { ...page, cursor: { offset: nextOffset, revision } };
         if (catalog.selection().ownerId !== value.ownerId) throw new ToolInputError('Tool catalog branch changed during discovery.');
-        return { kind: 'result' as const, output: parseJsonValue(output), summary: `${String(output.items.length)} tool descriptors returned.`,
+        return { kind: 'result' as const, output: parseJsonValue(output), summary: `${String(output.items.length)} tool descriptors returned from offset ${String(offset)}.`,
           execution: { state: 'settled' as const }, scope: { resources: [scope(value.ownerId)], coverage: output.coverage } };
       }
     }),
-    defineTool({ name: 'tool_catalog_select', implementationId: 'agent-core.tool-catalog-select/1',
-      description: 'Replace the full selection with exact discovered references for the next admitted request. Include references to keep. [] unloads all. Selection grants no execution authority.',
-      schema: z.strictObject({ references: z.array(reference).max(TOOL_CATALOG_LIMITS.selectionReferences), expectedSelectionRevision: z.string().min(1).max(1024) }),
+    defineTool({ name: 'tool_catalog_select', implementationId: 'agent-core.tool-catalog-select/2',
+      description: 'Add known local tools with load:[names]. Alternatively replace the selection using discovered references and expectedSelectionRevision ([] clears). Tools require next request admission.',
+      schema: selectionInput,
       outputSchema: z.json(),
       effectEnvelope: { accesses: [{ mode: 'write', scope: 'tool_catalog' }], lockScopes: ['tool_catalog'] },
       canonicalizeInput(value, context) {
-        return { ...value, ownerId: catalog.selection().ownerId, operationId: operationIdentity(context) };
+        const { ownerId, selection } = catalog.selection();
+        const operationId = operationIdentity(context);
+        if (!value.load) {
+          if (!value.references || !value.expectedSelectionRevision)
+            throw new ToolInputError('Replacement requires references and expectedSelectionRevision.');
+          return { references: value.references, expectedSelectionRevision: value.expectedSelectionRevision, ownerId, operationId };
+        }
+        if (value.references || value.expectedSelectionRevision)
+          throw new ToolInputError('Supply load alone to add local tools.');
+        const local = catalog.resolveLocalNames(value.load);
+        // A retry after publication must use the original base revision and exact plan.
+        if (context.recordedCanonicalInput !== undefined) {
+          const recorded = selectedPlan.parse(context.recordedCanonicalInput);
+          if (recorded.ownerId !== ownerId || recorded.operationId !== operationId ||
+              !local.every(ref => recorded.references.some(item => item.sourceId === ref.sourceId &&
+                item.toolId === ref.toolId && item.bindingRevision === ref.bindingRevision && item.revision === ref.revision)))
+            throw new ToolInputError('Local tool binding changed since planning.');
+          return recorded;
+        }
+        const keep = selection.references.filter(item => !local.some(ref =>
+          ref.sourceId === item.sourceId && ref.toolId === item.toolId));
+        if (keep.length + local.length > TOOL_CATALOG_LIMITS.selectionReferences)
+          throw new ToolInputError('Selection is full. Replace it with fewer exact references.');
+        return { references: [...keep, ...local], expectedSelectionRevision: selection.revision, ownerId, operationId };
       },
       deriveEffects(value) {
         const resource = scope(value.ownerId);
         return { accesses: [{ mode: 'write' as const, scope: resource }], lockScopes: [resource],
           recovery: { kind: 'buffered_mutation' as const, transactionId: value.operationId,
-            reconcilerId: 'agent-core.tool-catalog-select/1', authority: resource } };
+            reconcilerId: 'agent-core.tool-catalog-select/2', authority: resource } };
       },
       async invoke(value, context) { return observeSelection(catalog, value, context); },
       async recover(value, _effect, context) { return { status: 'settled' as const, observation: await observeSelection(catalog, value, context) }; }

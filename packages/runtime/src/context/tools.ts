@@ -1,7 +1,7 @@
 import { MaterialAccessError, materialOwnerSchema, qualifiedMaterialRefSchema } from '../material/contracts.js';
 import { skillReferenceSchema, skillSelectionReferencesSchema, skillDiscoveryRequestSchema, skillScopeDiscoveryRequestSchema, skillResourceReadRequestSchema, skillLoadRequestSchema } from '@agent-core/skills';
 import { contextOperationalInspectionPageSchema } from '../session/operational.js';
-import { grantContextControlTool } from './recovery.js';
+import { grantContextControlTool, type OutputReservationPolicy } from './recovery.js';
 import { ContextInspectionSizeError, MAX_MANIFEST_BYTES, contextInspectionStartCursor, contextInspectionCursor, contextInspectionSchema } from './inspection.js';
 import { parseJsonObject, parseJsonValue, type JsonObject, type JsonValue } from '@agent-core/json';
 import {
@@ -21,22 +21,27 @@ import * as z from 'zod';
 import { historyCutSchema, sourceSchema, sourceExcerptSchema } from '../history/schema.js';
 import { scopedTool, scopePath, invocationIdentity } from '../history/tool-support.js';
 import { contextTransitionRequestSchema } from './schema.js';
-import { hashJson, decodeOwnedArtifactRef, PersistenceConflictError, type ArtifactRepository } from '@agent-core/persistence';
-import { sessionStatePageSchema, sessionStateReadSchema, sessionStateSearchSchema, sessionStateOperationSchema, sessionStateOperationInputSchema, sessionStateItemRefSchema, plannedSessionStateRefs } from '../session/session-state.js';
+import { hashJson, decodeOwnedArtifactRef, PersistenceConflictError } from '@agent-core/persistence';
+import { sessionStatePageSchema, sessionStateReadSchema, sessionStateSearchSchema, sessionStateOperationSchema, stateOperationInput, sessionStateItemRefSchema, plannedSessionStateRefs } from '../session/session-state.js';
 import type { HistorySourceExcerpt } from '../history/contracts.js';
 import type { ContextService } from './service.js';
 const jsonOutputSchema: z.ZodType<JsonValue> = z.json();
 /** Internal construction receives explicit owned storage, never a public staging capability. */
 export function contextToolDefinitions(options: {
   readonly context: ContextService;
-  readonly artifacts: ArtifactRepository;
-  readonly maxSourceBytes: number;
+  readonly shared: boolean;
+  readonly artifactProvenance: boolean;
+  readonly reservation?: OutputReservationPolicy;
   readonly prefix?: string;
 }): readonly CompiledToolDefinition[] {
   const prefix = options.prefix ?? 'context';
+  const { shared, reservation } = options;
+  const adjustable = reservation && reservation.minimum < reservation.maximum;
+  const ownerField = shared ? { owner: materialOwnerSchema.optional() } : {};
   const sources = z.array(sourceSchema).max(10000).readonly();
-  const selectionShape = {
-    reason: z.string().min(1), renewal: z.boolean().optional(), outputReservation: z.int().positive().optional(), retain: sources.optional(),
+  const allUpdates = z.strictObject({
+    reason: z.string().min(1), renewal: z.boolean().optional(), retain: sources.optional(),
+    outputReservation: z.int().min(reservation?.minimum ?? 1).max(reservation?.maximum ?? Number.MAX_SAFE_INTEGER).optional(),
     add: sources.optional(), release: sources.optional(), recentFrom: sourceSchema.optional(),
     excerpts: z.array(sourceExcerptSchema).max(10000).readonly().optional(),
     sessionState: z.array(sessionStateItemRefSchema).max(10000).readonly().optional(),
@@ -46,16 +51,17 @@ export function contextToolDefinitions(options: {
       z.strictObject({ artifact: artifactRefSchema, representation: z.literal('reference') }),
       z.strictObject({ artifact: artifactRefSchema, representation: z.literal('text'),
         range: z.strictObject({ offset: z.int().nonnegative(), bytes: z.int().positive() }).optional() })
-    ])).max(10000).readonly().optional()
-  };
-  const operations = z.array(sessionStateOperationInputSchema).min(1).max(256).readonly();
-  const updateSchema = z.strictObject({
-    ...selectionShape,
+    ])).max(10000).readonly().optional(),
     owner: materialOwnerSchema.optional(),
-    operations: operations.optional(),
+    operations: z.array(stateOperationInput(shared, options.artifactProvenance)).min(1).max(256).readonly().optional(),
     saveOnly: z.boolean().optional()
   });
-  const canonicalize = async (value: z.output<typeof updateSchema>, planning: ToolCanonicalizationContext) => {
+  const updateSchema = allUpdates.omit({
+    ...(!shared && { owner: true, materials: true }),
+    ...(!options.context.skills && { skills: true }),
+    ...(!adjustable && { outputReservation: true })
+  });
+  const canonicalize = async (value: z.output<typeof allUpdates>, planning: ToolCanonicalizationContext) => {
     if (!planning.invocation) throw new Error('Context operation requires an invocation.');
     const origin = await options.context.sessionStateOrigin(planning.invocation);
     const cut = await options.context.history.capture();
@@ -67,7 +73,12 @@ export function contextToolDefinitions(options: {
     const batch = operations && {
       owner: owner ?? sessionOwner, idempotencyKey: identity, branchId: origin.branchId,
       capturedHistoryCut: origin.capturedHistoryCut, inference: origin.inference,
-      operations: operations.map(operation => sessionStateOperationSchema.parse(operation))
+      operations: operations.map(operation => {
+        if (!shared && (operation.kind === 'create' || operation.kind === 'replace') && operation.dependencies)
+          return sessionStateOperationSchema.parse({ ...operation,
+            dependencies: operation.dependencies.map(ref => ({ ...ref, owner: sessionOwner })) });
+        return sessionStateOperationSchema.parse(operation);
+      })
     };
     if (saveOnly) {
       if (!batch) throw new ToolInputError('saveOnly requires operations.');
@@ -134,7 +145,7 @@ export function contextToolDefinitions(options: {
   const viewTool = defineTool({
     name: `${prefix}_transition`,
     implementationId: 'agent-core.context-transition.v3',
-    description: 'Select exact sources and revisions. retain replaces optional original sources. Use add/release to edit complete exchanges. Do not combine retain with release or recentFrom. Active accepted inputs remain protected. Conditional operations save and activate touched revisions atomically on admission, removing deleted items. With saveOnly=true supply only reason, operations and optional owner to save immediately without changing the view. renewal starts a new provider continuation. outputReservation proposes a bounded output allowance. Narrative items are fallible. User corrections take precedence. Retrieve originals for evidence. Unresolved work does not authorize action after unrelated requests.',
+    description: `Select exact sources and revisions. retain replaces optional original sources. Use add/release to edit complete exchanges. Do not combine retain with release or recentFrom. Active accepted inputs remain protected. Conditional operations save and activate touched revisions atomically on admission, removing deleted items. With saveOnly=true supply only reason and operations${shared ? " (owner optional)" : ""} to save immediately without changing the view. renewal starts a new provider continuation. ${adjustable ? 'outputReservation sets the requested output allowance. ' : ''}Narrative items are fallible. User corrections take precedence. Retrieve originals for evidence. Unresolved work does not authorize action after unrelated requests.`,
     schema: updateSchema,
     outputSchema: jsonOutputSchema,
     effectEnvelope: { accesses: [{ mode: 'read', scope: 'session_state' }, { mode: 'read', scope: 'materials' }, { mode: 'read', scope: 'skills' }, { mode: 'read', scope: 'artifacts' }, { mode: 'write', scope: 'context' }, { mode: 'write', scope: 'session_state' }, { mode: 'write', scope: 'materials' }],
@@ -164,12 +175,12 @@ export function contextToolDefinitions(options: {
   });
   const materialScope = (owner: z.output<typeof materialOwnerSchema>) => `materials/${encodeURIComponent(JSON.stringify(owner))}`;
   const materials = options.context.materials, skills = options.context.skills;
-  const materialTools = [
+  const materialTools = shared ? [
     scopedTool({ name: `${prefix}_material_scopes`, description: 'Discover only host-granted material scopes with bounded metadata and complete output accounting. Subjects and audiences are separate; no global session directory is exposed.',
       schema: sessionStatePageSchema, mode: 'read', root: 'materials',
       canonicalize(value) { return Promise.resolve({ value, scope: 'materials' }); },
       async invoke(value) { return options.context.listMaterialScopes(sessionStatePageSchema.parse(value)); } })
-  ];
+  ] : [];
   const canonicalizeStateRead = async (value: JsonObject) => {
     const cut = await options.context.history.capture();
     const owner = materialOwnerSchema.parse(value.owner ?? { kind: 'session', sessionId: cut.sessionId, branchId: cut.branchId });
@@ -284,7 +295,7 @@ export function contextToolDefinitions(options: {
       }
     }),
     scopedTool({
-      name: `${prefix}_runtime_inspect`, description: 'Inspect effective capabilities, continuing-work allowance and active operations. Page capabilities with offset, limit and expectedRevision from the previous page. This is read-only; state storage and source-selection limits are separate from runtime budgets.',
+      name: `${prefix}_runtime_inspect`, description: 'Inspect capabilities, continuing-work allowance and active operations. Page with offset, limit and expectedRevision.',
       schema: contextOperationalInspectionPageSchema,
       mode: 'read', root: 'context',
       async canonicalize(value) { const cut = await options.context.history.capture(); return { value: parseJsonObject(value), scope: scopePath('context', cut.sessionId, cut.branchId) }; },
@@ -293,8 +304,8 @@ export function contextToolDefinitions(options: {
       }
     }),
     scopedTool({
-      name: `${prefix}_state_list`, description: 'List stored narrative metadata with bounded previews in one authorized owner, or current session selected revisions with view=selected. Omitted owner means the current session. Shared results include exact qualified references for read and transition materials. Cursors pin snapshot and authority; use context_inspect for the whole active selection.',
-      schema: sessionStatePageSchema.extend({ owner: materialOwnerSchema.optional(), view: z.enum(['stored', 'selected']).default('stored') }),
+      name: `${prefix}_state_list`, description: 'List narrative revisions with previews. view=selected lists active session revisions. Default scope is the current session.',
+      schema: sessionStatePageSchema.extend({ ...ownerField, view: z.enum(['stored', 'selected']).default('stored') }),
       mode: 'read', root: ['session_state', 'materials'],
       canonicalize: canonicalizeStateRead,
       async invoke(value) {
@@ -308,19 +319,19 @@ export function contextToolDefinitions(options: {
       }
     }),
     scopedTool({
-      name: `${prefix}_state_search`, description: 'Search stored narrative text literally in one authorized owner; omitted owner means the current session. Scan and complete output budgets apply. Results include exact revision/UTF-8 ranges; shared references include owner. Partial coverage never proves absence. Cursors bind query, snapshot and authority.',
-      schema: sessionStateSearchSchema.extend({ owner: materialOwnerSchema.optional() }),
+      name: `${prefix}_state_search`, description: 'Find literal text in stored narratives (current session by default). Returns exact revisions and UTF-8 ranges. Continue partial results with cursor.',
+      schema: sessionStateSearchSchema.omit({ maxScannedBytes: true }).extend(ownerField),
       mode: 'read', root: ['session_state', 'materials'],
       canonicalize: canonicalizeStateRead,
       async invoke(value) {
         const owner = materialOwnerSchema.parse(value.owner);
-        const query = sessionStateSearchSchema.parse({ query: value.query, cursor: value.cursor, limit: value.limit, maxBytes: value.maxBytes, maxScannedBytes: value.maxScannedBytes });
+        const query = sessionStateSearchSchema.parse({ query: value.query, cursor: value.cursor, limit: value.limit, maxBytes: value.maxBytes });
         return owner.kind === 'scope' ? options.context.searchMaterials(owner, query) : options.context.searchSessionState({ ...query, cut: historyCutSchema.parse(value.cut) });
       }
     }),
     scopedTool({
-      name: `${prefix}_state_read`, description: 'Read one exact authorized narrative revision, optionally an exact UTF-8 byte range. Omitted owner means the current session. maxBytes bounds the complete JSON result including attribution and citations; oversized exact results are refused, never truncated. Reading does not activate it.',
-      schema: sessionStateReadSchema.unwrap().extend({ owner: materialOwnerSchema.optional() }), mode: 'read', root: ['session_state', 'materials'],
+      name: `${prefix}_state_read`, description: 'Read an exact narrative revision or UTF-8 range without activation. maxBytes bounds the full result including citations. Oversized reads fail.',
+      schema: sessionStateReadSchema.unwrap().extend(ownerField), mode: 'read', root: ['session_state', 'materials'],
       async canonicalize(value) {
         const canonical = await canonicalizeStateRead(value);
         const { maxBytes, ...ref } = sessionStateReadSchema.parse({ itemId: value.itemId, revisionId: value.revisionId, ...(value.range === undefined ? {} : { range: value.range }), ...(value.maxBytes === undefined ? {} : { maxBytes: value.maxBytes }) });

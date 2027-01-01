@@ -142,6 +142,9 @@ export function parseToolCatalogSelection(value: unknown): ToolCatalogSelection 
   return selection;
 }
 
+// Only locally compiled sources can offer names without consulting a remote inventory.
+const staticInventories = new WeakMap<ToolCatalogSource, ToolSourceSnapshot>();
+
 /** Static catalog source over an already compiled inventory; discovery never grants authority. */
 export function createToolCatalogSource(input: {
   readonly sourceId: string;
@@ -153,7 +156,7 @@ export function createToolCatalogSource(input: {
   const owned = Object.freeze([...input.tools]);
   const snapshot = captureToolSourceSnapshot({ sourceId, bindingRevision,
     tools: owned.map(tool => describeCatalogTool({ sourceId, bindingRevision, toolId: tool.name, tool })) });
-  return Object.freeze({
+  const source = Object.freeze({
     id: sourceId,
     snapshot(signal?: AbortSignal) {
       return Promise.resolve().then(() => {
@@ -173,6 +176,8 @@ export function createToolCatalogSource(input: {
       });
     }
   });
+  staticInventories.set(source, snapshot);
+  return source;
 }
 
 /** In-memory selection is explicit and replaceable by the session-owned journal capability. */
@@ -240,6 +245,21 @@ export class ToolCatalog {
   current(): readonly CompiledToolDefinition[] { return this.tools; }
   hasSelectionControls(): boolean { return this.sources.length > 0 || this.state.selection.references.length > 0; }
   selection(): ToolCatalogSelectionState { return this.state; }
+
+  /** Resolve host-bound names once at planning. select() rechecks every exact binding before publication. */
+  resolveLocalNames(names: readonly string[]): readonly ToolReference[] {
+    const wanted = new Set(names);
+    const found = new Map<string, ToolReference>();
+    for (const source of this.sources) {
+      for (const item of staticInventories.get(source)?.tools ?? []) {
+        if (!wanted.has(item.name)) continue;
+        if (found.has(item.name)) throw new ToolInputError('Ambiguous local tool name. Discover exact references.');
+        found.set(item.name, item.reference);
+      }
+    }
+    if (found.size !== wanted.size) throw new ToolInputError('Unknown local tool name. Use tool_catalog_discover.');
+    return [...found.values()];
+  }
 
   refresh(signal?: AbortSignal): Promise<readonly CompiledToolDefinition[]> {
     return this.serial(async () => { await this.refreshOwned(signal); return this.tools; });

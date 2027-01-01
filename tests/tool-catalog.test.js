@@ -5,7 +5,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import * as z from 'zod';
 import { compileModelRequest, conservativeProtocolCapabilities, createProviderContextState } from '@agent-core/model';
-import { ToolCatalog, TOOL_CATALOG_LIMITS, InMemoryToolCatalogSelectionStore, captureToolCatalogSelection,
+import { createToolCatalogSource, ToolCatalog, TOOL_CATALOG_LIMITS, InMemoryToolCatalogSelectionStore, captureToolCatalogSelection,
   captureToolSourceSnapshot, describeCatalogTool, defineTool } from '@agent-core/tools';
 import { AgentRuntime, InMemorySessionRepository, SessionToolCatalogSelectionStore,
   authorizeToolCatalogEffects, createToolCatalogTools, resolveRuntimeToolCatalog, ContextService, HistoryReader, agentEventCodec } from '@agent-core/runtime';
@@ -535,4 +535,32 @@ test('native recovery keeps the admitted prefix and tool catalog after an oversi
   assert.equal(recoveries, 1);
   assert.equal(ordinary, 2);
   assert.deepEqual(f.catalog.selection().selection.references, []);
+});
+
+test('local name loading preserves exact selections and avoids unrelated source discovery', async () => {
+  const local = id => createToolCatalogSource({ sourceId: id, bindingRevision: 'host-1', tools: [tool('alpha'), tool('beta')] });
+  let scans = 0;
+  const catalog = new ToolCatalog({ sources: [local('host'), { id: 'remote', async snapshot() { scans++; throw new Error('offline'); } }] });
+  const controls = createToolCatalogTools({ catalog });
+  await catalog.refresh();
+  const { invokeToolCall, jsonToolCall } = await import('./tool-call-helpers.js');
+  let callIndex = 0;
+  const invoke = (name, value) => invokeToolCall(jsonToolCall(name, value, String(callIndex)), controls, {
+    invocation: { runId: 'r', turnId: 't', requestAttempt: 1, toolBatchId: 'b', callIndex: callIndex++, toolAttempt: 1 },
+    policy: { allowedRisks: ['read', 'write'] }
+  });
+  for (const load of [['alpha'], ['beta'], ['alpha']]) {
+    const result = await invoke('tool_catalog_select', { load });
+    assert.equal(result.kind, 'result', JSON.stringify(result));
+  }
+  assert.deepEqual(catalog.current().map(tool => tool.name), ['alpha', 'beta']);
+  assert.equal((await invoke('tool_catalog_select', { load: ['unknown'] })).kind, 'failure');
+  assert.equal((await invoke('tool_catalog_select', { load: ['alpha'], references: [] })).kind, 'failure');
+  assert.equal(scans, 0);
+  const first = await invoke('tool_catalog_discover', { target: 'selection', limit: 1 });
+  const second = await invoke('tool_catalog_discover', { target: 'selection', cursor: first.output.cursor });
+  assert.equal(second.output.items[0].name, 'beta');
+  assert.equal(second.output.cursor, undefined);
+  const ambiguous = new ToolCatalog({ sources: [local('one'), local('two')] });
+  assert.throws(() => ambiguous.resolveLocalNames(['alpha']), /Ambiguous/);
 });

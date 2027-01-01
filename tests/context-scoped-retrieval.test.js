@@ -230,3 +230,36 @@ test('transactional save and pre-schedule activation rejection are explicit know
   assert.equal((await f.context.readSessionState(ref)).text, 'Current retained meaning');
   assert.equal(await f.history.selectedContext(), undefined);
 });
+
+test('local transition inputs bind dependency ownership and omit unsupported capabilities', async () => {
+  const f = await fixture();
+  const context = new ContextService({ repository: f.repository, session: f.session, artifacts: f.artifacts,
+    history: f.history, assertStateWrite: async () => {}, policy: { maxSourceBytes: 65536 } });
+  const tools = context.toolDefinitions();
+  const transition = tools.find(tool => tool.name === 'context_transition');
+  assert(!tools.some(tool => tool.name === 'context_material_scopes'));
+  for (const field of ['owner', 'materials', 'skills', 'outputReservation'])
+    assert(!Object.hasOwn(transition.jsonSchema.properties, field));
+  assert(!JSON.stringify(transition.jsonSchema).includes('artifactSources'));
+  const shared = f.context.toolDefinitions({ reservation: { minimum: 128, maximum: 512 } })
+    .find(tool => tool.name === 'context_transition').jsonSchema.properties;
+  assert(shared.owner && shared.materials);
+  assert.equal(shared.outputReservation.minimum, 128);
+  assert.equal(shared.outputReservation.maximum, 512);
+  const owner = await context.materials.currentSessionOwner();
+  const batch = { ...await f.batch('seed', [{ kind: 'create', text: 'Local source' }]), owner };
+  const { itemId, revisionId } = (await context.saveSessionState(batch)).revisions[0];
+  const cut = await f.history.capture();
+  context.bindRuntime({ origin: async () => ({ inference: batch.inference, capturedHistoryCut: cut }),
+    schedule: async () => assert.fail('saveOnly must not activate') });
+  const operation = { kind: 'create', text: 'Derived', dependencies: [{ itemId, revisionId }] };
+  const value = { reason: 'Save derived item', saveOnly: true, operations: [operation] };
+  assert.equal(transition.decodeInput({ kind: 'json', value: { ...value, owner: f.owner } }).ok, false);
+  const result = await invokeToolCall(jsonToolCall('context_transition', value, 'save'), tools, {
+    invocation: { runId: 'r', turnId: 't', requestAttempt: 1, toolBatchId: 'b', callIndex: 0, toolAttempt: 1 },
+    policy: { allowedRisks: ['read', 'write'] }
+  });
+  assert.equal(result.kind, 'result', JSON.stringify(result));
+  const saved = await f.repository.currentSessionStateItem(f.session, result.output.revisions[0].itemId);
+  assert.deepEqual(saved.dependencies, [{ owner, itemId, revisionId }]);
+});

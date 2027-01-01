@@ -165,9 +165,11 @@ export class ContextService {
 
   }
   /** Construct governed context capabilities with this service's owned storage. */
-  toolDefinitions(prefix?: string) {
-    return contextToolDefinitions({ context: this, artifacts: this.options.artifacts,
-      maxSourceBytes: this.resourcePolicy.maxSourceBytes, ...(prefix ? { prefix } : {}) });
+  toolDefinitions({ prefix, reservation }: { prefix?: string; reservation?: import('./recovery.js').OutputReservationPolicy | undefined } = {}) {
+    const { materials } = this.options;
+    return contextToolDefinitions({ context: this, shared: !!(materials?.repository && materials.grants),
+      artifactProvenance: !!(materials?.artifactAuthority && materials.authorizeTransfer),
+      ...(reservation ? { reservation } : {}), ...(prefix ? { prefix } : {}) });
   }
   async inspect(cut?: HistorySourceCut, page?: ContextInspectionPage, operationalPage?: ContextOperationalInspectionPage) {
     cut ??= await this.history.capture();
