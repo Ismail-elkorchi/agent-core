@@ -3349,3 +3349,31 @@ for (const resuming of [false, true]) {
     assert.equal((await eventsFor(events, runId)).filter(e => e.type === 'run.ended').length, 1);
   });
 }
+
+test('reasoning-only output exhaustion reports the provider limit', async () => {
+  const { agent } = await harness({ withoutSession: true, script: [response('output_limit', '', {
+    reasoning: 'opaque', usage: { promptTokens: 10, completionTokens: 20, totalTokens: 30, reasoningTokens: 20 }
+  })] });
+  const result = ended(await agent.run({ task: 'build' }).result);
+  assert.equal(result.terminationReason, 'model_output_limit');
+  assert.match(result.errorMessage, /Reasoning used all 20/);
+});
+
+test('completed invalid arguments allow one generation retry after text without replaying a tool', async () => {
+  let attempts = 0;
+  const provider = new ScriptedProvider([], { profile: { capabilities: { ...capabilities, streaming: true } } });
+  provider.createSession = () => ({
+    async complete() { throw new Error('not used'); },
+    async *stream() {
+      attempts++;
+      yield { type: 'content', content: 'preview', accumulated: 'preview' };
+      throw new ModelProviderError({ provider: 'scripted', code: 'malformed_response', retryable: true,
+        message: 'Invalid arguments', diagnostic: { eventType: 'invalid_tool_arguments' } });
+    }
+  });
+  const { agent, events } = await harness({ provider });
+  const result = ended(await agent.run({ task: 'build' }).result);
+  assert.equal(attempts, 2);
+  assert.equal(result.terminationReason, 'malformed_response');
+  assert.equal((await eventsFor(events, result.runId)).some(event => event.type === 'tool.started'), false);
+});

@@ -260,3 +260,33 @@ test(
     await directory.close();
   }
 );
+
+test('host tools share one target for sibling and absolute paths while default roots stay confined',
+  { skip: process.platform !== 'linux' }, async (t) => {
+    const { applyPatchTool, listDirectoryTool, readFilesTool } = await import('@agent-core/tools-local');
+    const { invokeToolCall, textToolCall, jsonToolCall } = await import('../tool-call-helpers.js');
+    const base = await mkdtemp(path.join(tmpdir(), 'host-tools-'));
+    const root = path.join(base, 'project');
+    const other = path.join(base, 'other');
+    await mkdir(root);
+    await mkdir(other);
+    const restricted = RootedFileAuthority.adopt(root);
+    const host = RootedFileAuthority.adopt(root, { allowHostPaths: true });
+    t.after(async () => { restricted.close(); host.close(); await rm(base, { recursive: true, force: true }); });
+    assert.throws(() => restricted.canonicalPath('../other'));
+    assert.throws(() => restricted.canonicalPath(other));
+    assert.equal(host.canonicalPath('../other'), other);
+    assert.equal(host.canonicalPath(root), '.');
+    assert.throws(() => host.canonicalPath('../other/.agent-core/key'));
+    const directory = await host.commandDirectory('../other');
+    await directory.close();
+    const context = { policy: { allowedRisks: ['read', 'write'] }, services: { rootedFileAuthority: host } };
+    const patch = textToolCall('apply_patch', '*** Begin Patch\n*** Add File: ../other/src/test.txt\n+outside\n*** End Patch');
+    const applied = await invokeToolCall(patch, [applyPatchTool], context);
+    assert.equal(applied.output.applicationStatus, 'applied', applied.summary);
+    const listed = await invokeToolCall(jsonToolCall('list_directory', { path: '../other' }), [listDirectoryTool], context);
+    assert.equal(listed.output.counts?.returned, 1, listed.summary);
+    const file = path.join(other, 'src/test.txt');
+    const read = await invokeToolCall(jsonToolCall('read_files', { files: [{ path: file }] }), [readFilesTool], context);
+    assert.match(JSON.stringify(read.output), /outside/);
+  });

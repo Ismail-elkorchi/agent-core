@@ -279,6 +279,10 @@ export function contextToolDefinitions(options: {
             retry: null
           });
         }
+        // Prefer a complete source reference over optional excerpts. Empty
+        // excerpt inventory still reports the omitted count and coverage.
+        const compact = present(probe, 0);
+        if (Buffer.byteLength(inspectionPresentation(compact)) <= page.maxBytes) return compact;
         // Use the largest allowed excerpt allowance, so the suggested retry never
         // underestimates extra excerpt inventory revealed by increasing maxBytes.
         const candidate = present(probe, Math.floor(MAX_MANIFEST_BYTES / 4));

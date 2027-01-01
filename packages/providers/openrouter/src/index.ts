@@ -68,10 +68,8 @@ export interface OpenRouterProviderOptions {
 
 interface StreamingToolCallAccumulator {
   id?: string;
-  type?: 'function';
   name?: string;
   argumentsText: string;
-  emittedKey?: string;
 }
 
 type OpenRouterSseEvent = JsonSseEvent<OpenRouterChatResponse>;
@@ -299,7 +297,7 @@ export class OpenRouterProvider implements ModelProvider {
       let actualModel = request.model || this.defaultModel;
       let lastRaw: OpenRouterChatResponse | undefined;
       const toolCallParts = new Map<number, StreamingToolCallAccumulator>();
-      const toolCalls: ModelToolCall[] = [];
+      let streamDone = false;
 
       for await (const event of readSseEvents(
         response.body,
@@ -319,6 +317,7 @@ export class OpenRouterProvider implements ModelProvider {
           continue;
         }
         if (event.data === '[DONE]') {
+          streamDone = true;
           break;
         }
         const part = event.data;
@@ -367,19 +366,19 @@ export class OpenRouterProvider implements ModelProvider {
           };
         }
 
-        for (const toolCall of mergeStreamingToolCalls(toolCallParts, delta?.tool_calls ?? [])) {
-          const key = JSON.stringify(toolCall);
-          if (!toolCalls.some((existing) => JSON.stringify(existing) === key)) {
-            toolCalls.push(toolCall);
-            yield { type: 'tool_call', toolCall, raw: parseJsonValue(part) };
-          }
-        }
+        mergeStreamingToolCalls(toolCallParts, delta?.tool_calls ?? []);
       }
 
-      const finalToolCalls = Array.from(toolCallParts.values()).map((item) =>
-        accumulatorToToolCall(this.id, item)
-      );
-      const responseToolCalls = dedupeToolCalls([...toolCalls, ...finalToolCalls]);
+      // Validate the entire batch once. A valid JSON prefix is not a final call.
+      if (toolCallParts.size && !streamDone && !providerTerminationReason)
+        throw new ModelProviderError({ provider: this.id, code: 'malformed_response',
+          message: 'OpenRouter stream ended before tool call completion.' });
+      const responseToolCalls = normalizeToolCalls(this.id,
+        [...toolCallParts].sort(([a], [b]) => a - b).map(([, item]) => ({
+          ...(item.id ? { id: item.id } : {}),
+          function: { ...(item.name ? { name: item.name } : {}), arguments: item.argumentsText }
+        })), providerTerminationReason, streamDone);
+      for (const toolCall of responseToolCalls) yield { type: 'tool_call', toolCall };
       const fields = parseJsonObject({
         ...(preservedReasoning ? { reasoning: preservedReasoning } : {}),
         ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
@@ -764,7 +763,7 @@ async function toModelResponse(
     });
   }
   const content = contentFromWire(message.content);
-  const toolCalls = normalizeToolCalls(provider, message.tool_calls ?? []);
+  const toolCalls = normalizeToolCalls(provider, message.tool_calls ?? [], choice.finish_reason ?? undefined, true);
   const usage = normalizeUsage(payload.usage);
   const reasoning = reasoningFromWire(message);
   const fields = parseJsonObject({
@@ -864,9 +863,21 @@ function reasoningFromWire(message: OpenRouterResponseMessage | undefined): stri
 
 function normalizeToolCalls(
   provider: string,
-  toolCalls: readonly OpenRouterWireToolCall[]
+  toolCalls: readonly OpenRouterWireToolCall[],
+  finishReason: string | undefined,
+  complete: boolean
 ): ModelToolCall[] {
-  return toolCalls.map((toolCall) => wireToolCallToModelToolCall(provider, toolCall));
+  if (finishReason === 'length' || finishReason === 'content_filter') return [];
+  try {
+    return toolCalls.map((toolCall) => wireToolCallToModelToolCall(provider, toolCall));
+  } catch (error) {
+    if (!complete || !finishReason || !['tool_calls', 'function_call', 'stop'].includes(finishReason) ||
+        !(error instanceof ModelProviderError)) throw error;
+    throw new ModelProviderError({
+      provider, code: 'malformed_response', retryable: true,
+      message: error.message, cause: error, diagnostic: { eventType: 'invalid_tool_arguments' }
+    });
+  }
 }
 
 function wireToolCallToModelToolCall(provider: string, toolCall: OpenRouterWireToolCall): ModelToolCall {
@@ -906,23 +917,16 @@ function parseToolArguments(
       cause: error
     });
   }
-  throw new ModelProviderError({
-    provider,
-    code: 'malformed_response',
-    message: 'OpenRouter tool call arguments must decode to a JSON object.'
-  });
 }
 
 function mergeStreamingToolCalls(
   accumulators: Map<number, StreamingToolCallAccumulator>,
   deltas: readonly OpenRouterWireToolCall[]
-): ModelToolCall[] {
-  const toolCalls: ModelToolCall[] = [];
+): void {
   for (const delta of deltas) {
     const index = delta.index ?? 0;
     const existing = accumulators.get(index) ?? { argumentsText: '' };
     if (delta.id) existing.id = delta.id;
-    if (delta.type === 'function') existing.type = 'function';
     if (delta.function?.name) existing.name = delta.function.name;
     if (typeof delta.function?.arguments === 'string') {
       existing.argumentsText += delta.function.arguments;
@@ -930,69 +934,11 @@ function mergeStreamingToolCalls(
       existing.argumentsText += JSON.stringify(delta.function.arguments);
     }
     accumulators.set(index, existing);
-    const maybeToolCall = tryAccumulatorToToolCall(existing);
-    if (maybeToolCall) {
-      const key = JSON.stringify(maybeToolCall);
-      if (existing.emittedKey !== key) {
-        existing.emittedKey = key;
-        toolCalls.push(maybeToolCall);
-      }
-    }
-  }
-  return toolCalls;
-}
-
-function tryAccumulatorToToolCall(item: StreamingToolCallAccumulator): ModelToolCall | undefined {
-  if (!item.name || item.argumentsText.length === 0) {
-    return undefined;
-  }
-  try {
-    const parsed: unknown = item.argumentsText.length > 0 ? JSON.parse(item.argumentsText) : {};
-    if (!isJsonObject(parsed)) {
-      return undefined;
-    }
-    return {
-      ...(item.id ? { id: item.id } : {}),
-      type: 'function',
-      name: item.name,
-      input: { kind: 'json', value: parseJsonObject(parsed) }
-    };
-  } catch {
-    return undefined;
   }
 }
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function accumulatorToToolCall(provider: string, item: StreamingToolCallAccumulator): ModelToolCall {
-  if (!item.name) {
-    throw new ModelProviderError({
-      provider,
-      code: 'malformed_response',
-      message: 'OpenRouter streamed tool call did not include function.name.'
-    });
-  }
-  return {
-    ...(item.id ? { id: item.id } : {}),
-    type: 'function',
-    name: item.name,
-    input: { kind: 'json', value: parseToolArguments(provider, item.argumentsText) }
-  };
-}
-
-function dedupeToolCalls(toolCalls: ModelToolCall[]): ModelToolCall[] {
-  const seen = new Set<string>();
-  const result: ModelToolCall[] = [];
-  for (const toolCall of toolCalls) {
-    const key = JSON.stringify(toolCall);
-    if (!seen.has(key)) {
-      seen.add(key);
-      result.push(toolCall);
-    }
-  }
-  return result;
 }
 
 function canonicalOpenRouterParameters(parameters: readonly string[]): ModelProfile['supportedParameters'] {

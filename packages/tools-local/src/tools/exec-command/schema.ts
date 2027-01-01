@@ -9,7 +9,7 @@ export function execCommandSchema(ptySupported: boolean) {
       .trim()
       .min(1)
       .default('.')
-      .describe('Workspace-relative directory.'),
+      .describe('Working directory. Defaults to the workspace.'),
     ...(ptySupported ? { pty: z.boolean().default(false) } : {}),
     yieldMs: z.int().min(0).default(30_000).describe('Wait for output or exit. Zero returns immediately.'),
     timeoutMs: z.int().min(1).default(60_000).describe('Process lifetime, independent of yieldMs.'),

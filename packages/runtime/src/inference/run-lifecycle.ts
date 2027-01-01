@@ -366,12 +366,14 @@ export function createRunInferenceLifecycle(
         error.inputIdentity === input.compiled.inputIdentity;
       // Ordinary generation produces candidate output, not execution effects. Losing
       // an empty response leaves its charge uncertain, but no client tool to reconcile.
-      // Native execution and partially delivered output retain their recovery boundary.
+      // Native execution and genuinely interrupted streams retain their recovery boundary.
       const failedGeneration =
         input.operation === 'generation' &&
-        !sawUpdate &&
-        !(failure instanceof ModelStreamInterruptedError && failure.finalResponseReceived) &&
         cause instanceof ModelProviderError &&
+        // A fully received generation can contain invalid call JSON even after
+        // text deltas. No tool has been dispatched at this boundary.
+        (!sawUpdate || (cause.code === 'malformed_response' && cause.diagnostic.eventType === 'invalid_tool_arguments')) &&
+        !(failure instanceof ModelStreamInterruptedError && failure.finalResponseReceived) &&
         cause.provider === input.options.provider.id &&
         !request.signal?.aborted;
       const generationError = rejected

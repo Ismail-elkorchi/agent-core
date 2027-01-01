@@ -228,7 +228,7 @@ export interface AgentRuntimeOptions {
   readonly context?: ContextService;
   readonly contextControlPolicy?: Partial<ContextControlPolicy>;
   readonly outputReservationPolicy?: OutputReservationPolicy;
-  readonly contextRenewal?: { readonly automatic: boolean };
+  readonly contextRenewal?: { readonly automatic: boolean; readonly toolResultBytes?: number };
   readonly onRequestAdmitted?: (input: {
     readonly requestId: string;
     readonly sourceIds: readonly string[];
@@ -1580,13 +1580,7 @@ export class AgentRuntime {
     }
     const modelWindow = replay.modelWindow;
     this.activeHistorySourceAccess = replay.historySourceAccess;
-    const observationStore = new ObservationStore({
-      ...(this.options.context && this.options.contextRenewal?.automatic
-        ? { maxPresentationBytes: this.contextControlPolicy.resultBytes } : {}),
-      ...(this.options.repositories.artifacts
-        ? { artifacts: this.options.repositories.artifacts }
-        : {})
-    });
+    const observationStore = this.createObservationStore();
     for (const invalidated of replay.invalidatedProviderStates)
       await runtime.append({
         type: 'provider.state.invalidated',
@@ -1937,6 +1931,14 @@ export class AgentRuntime {
             continue;
           }
           if (activeModelOutput.status === 'absent') {
+            if (response.terminationReason === 'output_limit') {
+              const usage = response.usage;
+              const exhausted = usage && usage.completionTokens > 0 && usage.reasoningTokens === usage.completionTokens;
+              return failedDecision('model_output_limit', activeModelOutput,
+                (exhausted ? `Reasoning used all ${String(usage.completionTokens)} completion tokens.`
+                  : 'Generation reached the output limit before producing visible output or a tool call.') +
+                ' Increase the output allowance or retry with a smaller task.', turnIndex, response);
+            }
             const emptyMessage = [
               `Model returned no native tool calls and no visible modelOutput at turnIndex ${String(turnIndex)}.`,
               response.reasoning ? 'Raw private reasoning is not a modelOutput.' : ''
@@ -2138,6 +2140,18 @@ export class AgentRuntime {
         event.snapshot.requestAttempt !== identity.requestAttempt)
       throw new Error('Tool operation is missing its exact admitted turn snapshot.');
     return event.snapshot;
+  }
+
+  private createObservationStore(): ObservationStore {
+    const renewal = this.options.contextRenewal;
+    const artifacts = this.options.repositories.artifacts;
+    return new ObservationStore({
+      ...(this.options.context && renewal?.automatic ? {
+        maxPresentationBytes: renewal.toolResultBytes ?? 8192,
+        maxControlBytes: this.contextControlPolicy.resultBytes
+      } : {}),
+      ...(artifacts ? { artifacts } : {})
+    });
   }
 
   /** Admit a complete settled ordinary batch before publishing its selected presentations. */
@@ -3056,7 +3070,9 @@ export class AgentRuntime {
             contextRetries++;
             rejected = assembly.compiled;
           } else {
-            if (!completedAttempt.diagnostic.retryable || generationRetries === AgentRuntime.MAX_PROVIDER_RETRIES)
+            const retryLimit = completedAttempt.diagnostic.eventType === 'invalid_tool_arguments'
+              ? 1 : AgentRuntime.MAX_PROVIDER_RETRIES;
+            if (!completedAttempt.diagnostic.retryable || generationRetries >= retryLimit)
               return {
                 kind: 'decision',
                 decision: failedGenerationDecision(completedAttempt.diagnostic, request.turnIndex)
@@ -3067,7 +3083,7 @@ export class AgentRuntime {
                 'Context recovery exhausted its configured request allowance without progress.', 'attempt_limit');
             generationRetries++;
             await this.waitForProviderRetry(request, completedAttempt.diagnostic,
-              generationRetries, 'Generation', emit);
+              generationRetries, 'Generation', emit, retryLimit);
           }
           const snapshot = {
             ...request.snapshot,
@@ -3318,13 +3334,14 @@ export class AgentRuntime {
     diagnostic: ModelProviderErrorDiagnostic,
     retry: number,
     stage: string,
-    emit: (event: AgentProgressEvent) => Promise<void>
+    emit: (event: AgentProgressEvent) => Promise<void>,
+    retryLimit = AgentRuntime.MAX_PROVIDER_RETRIES
   ): Promise<void> {
     const retryAt = Math.max(Date.now() + 500 * retry, diagnostic.retryNotBefore ?? 0);
     await emit({
       type: 'assistant.status',
       ...turnIdentity(request.snapshot.record),
-      message: `${stage} failed. Retrying in ${String(Math.max(0, Math.ceil((retryAt - Date.now()) / 1000)))}s (${String(retry)}/${String(AgentRuntime.MAX_PROVIDER_RETRIES)}).`
+      message: `${stage} failed. Retrying in ${String(Math.max(0, Math.ceil((retryAt - Date.now()) / 1000)))}s (${String(retry)}/${String(retryLimit)}).`
     });
     const deadline = runSignalDeadline(request.controller, request.signal);
     try {
@@ -4588,13 +4605,7 @@ export class AgentRuntime {
             'A preconditioned re-execution capability cannot claim a previous external settlement.'
           );
         }
-        const observationStore = new ObservationStore({
-          ...(this.options.context && this.options.contextRenewal?.automatic
-            ? { maxPresentationBytes: this.contextControlPolicy.resultBytes } : {}),
-          ...(this.options.repositories.artifacts
-            ? { artifacts: this.options.repositories.artifacts }
-            : {})
-        });
+        const observationStore = this.createObservationStore();
         const tool = this.tools.find(
           (modelOutput) =>
             modelOutput.name === call.name &&
@@ -5268,7 +5279,7 @@ function failedGenerationDecision(
 ): TerminalDecision {
   return {
     executionStatus: 'failed',
-    terminationReason: 'provider_error',
+    terminationReason: diagnostic.code === 'malformed_response' ? 'malformed_response' : 'provider_error',
     modelOutput: { status: 'absent' },
     errorMessage:
       typeof diagnostic.causeSummary?.message === 'string'

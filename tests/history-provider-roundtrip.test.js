@@ -113,6 +113,7 @@ test('search cursors carry one cut and retain pagination, query and scope fencin
   assert.equal(encoded.format, 'agent-core.history-cursor/1');
   assert.equal(typeof encoded.position, 'object');
   assert.equal(encoded.position.cut, undefined);
+  assert.equal(encoded.position.fingerprint, undefined);
   await sessions.appendInput(session, { runId: 'later', task: 'input later' });
   const seen = [...first.items];
   let cursor = first.cursor;

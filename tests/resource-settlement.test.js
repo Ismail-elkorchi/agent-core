@@ -199,23 +199,23 @@ test('pending cursor cannot cross session branch boundaries', async () => {
 });
 
 
-test('resource report tool advertises and decodes only valid discriminated request shapes', async () => {
+test('resource report tool advertises and decodes only valid request shapes', async () => {
   const { createResourceReportTool } = await import('@agent-core/runtime');
   const tool = createResourceReportTool(reportScope(repository()));
   for (const value of [
-    { kind: 'pending' }, { kind: 'pending', after: 'opaque', maxBytes: 1024 },
-    { kind: 'committed', runId: 'run-1' }, { kind: 'committed', runId: 'run-1', after: -1, limit: 64 }
+    {}, { after: 'opaque', maxBytes: 1024 },
+    { runId: 'run-1' }, { runId: 'run-1', after: -1, limit: 64 }
   ]) assert.equal(tool.decodeInput({ kind: 'json', value }).ok, true, JSON.stringify(value));
   for (const value of [
-    { kind: 'pending', after: 0 }, { kind: 'pending', runId: 'run-1' },
-    { kind: 'committed' }, { kind: 'committed', runId: '' },
-    { kind: 'committed', runId: 'run-1', after: 'opaque' },
-    { kind: 'committed', runId: 'run-1', after: -2 }, { kind: 'pending', after: 'x'.repeat(8193) }
+    { after: 0 }, { kind: 'pending', runId: 'run-1' },
+    { kind: 'committed' }, { runId: '' },
+    { runId: 'run-1', after: 'opaque' },
+    { runId: 'run-1', after: -2 }, { after: 'x'.repeat(8193) }
   ]) assert.equal(tool.decodeInput({ kind: 'json', value }).ok, false, JSON.stringify(value).slice(0, 100));
   const variants = tool.jsonSchema.oneOf ?? tool.jsonSchema.anyOf;
   assert.equal(variants.length, 2);
-  const pending = variants.find(item => item.properties.kind.const === 'pending');
-  const committed = variants.find(item => item.properties.kind.const === 'committed');
+  const pending = variants.find(item => !item.properties.runId);
+  const committed = variants.find(item => item.properties.runId);
   assert.equal(pending.properties.after.type, 'string');
   assert.equal(pending.properties.runId, undefined);
   assert.ok(committed.required.includes('runId'));

@@ -49,11 +49,13 @@ export function toolModelContentFacts(
     type: 'text' as const,
     text: [
       ...(discloseCoverage ? [
-        `Original result coverage: ${coverage}. Original scope: ${JSON.stringify(scope)}.`,
+        `Original result coverage: ${coverage}.${coverage === 'partial' ? ' ' + JSON.stringify(scope) : ''}`,
         `Presentation coverage: ${presentation.coverage}.${presentation.coverage === 'partial'
           ? ` Presentation omission causes: ${JSON.stringify(presentation.causes)}.` : ''}`
       ] : []),
-      `Invocation disposition: ${observation.kind}; execution state: ${observation.execution?.state ?? 'not established'}.`
+      ...(observation.kind === 'result' && observation.execution?.state === 'settled' ? [] : [
+        `Invocation disposition: ${observation.kind}; execution state: ${observation.execution?.state ?? 'not established'}.`
+      ])
     ].join('\n')
   })]);
 }

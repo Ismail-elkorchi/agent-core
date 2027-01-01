@@ -429,7 +429,7 @@ function sameToolCall(left: ModelToolCall, right: ModelToolCall): boolean {
 }
 
 function toolResultMessage(input: RecordToolResultInput): ModelInputItem {
-  return Object.freeze({
+  return parseModelInputItem({
     role: 'tool',
     ...(input.caller ? { caller: input.caller } : {}),
     toolName: input.toolName,
@@ -437,13 +437,7 @@ function toolResultMessage(input: RecordToolResultInput): ModelInputItem {
     content: input.immediateContent,
     ...(input.callId ? { toolCallId: input.callId } : {}),
     ...(input.immediateImages && input.immediateImages.length > 0
-      ? { images: Object.freeze(input.immediateImages.map(snapshotModelImage)) }
+      ? { images: input.immediateImages }
       : {})
   });
-}
-
-function snapshotModelImage(image: ModelImage): ModelImage {
-  return image.type === 'bytes'
-    ? Object.freeze({ ...image, data: new Uint8Array(image.data) })
-    : Object.freeze({ ...image });
 }

@@ -541,3 +541,53 @@ function stalledSseResponse() {
   const encoder = new TextEncoder();
   return new Response(new ReadableStream({ start(controller) { controller.enqueue(encoder.encode(': CONNECTED\n\n')); } }), { headers: { 'content-type': 'text/event-stream' } });
 }
+
+test('reasoning-only length stops replay as a distinct assistant before the next user message', async () => {
+  const model = 'fixture/low';
+  const bodies = [];
+  const provider = new OpenRouterProvider({ apiKey: 'fixture', fetch: withModelCatalog(model, async (_, init) => {
+    bodies.push(JSON.parse(init.body));
+    return jsonResponse({ model, choices: [{ finish_reason: 'length', message: {
+      role: 'assistant', content: null, reasoning: 'opaque',
+      tool_calls: [{ id: 'truncated', type: 'function', function: { name: 'patch', arguments: '{"patch":' } }]
+    } }] });
+  }) });
+  const { modelOutputToInput } = await import('@agent-core/model');
+  const messages = [{ role: 'user', content: 'build' }];
+  const first = await provider.complete({ model, messages });
+  assert.equal(first.terminationReason, 'output_limit');
+  assert.equal(first.toolCalls, undefined);
+  await provider.complete({ model, messages: [...messages, ...modelOutputToInput(first.output), { role: 'user', content: 'retry' }] });
+  assert.deepEqual(bodies[1].messages[1], { role: 'assistant', content: null, reasoning: 'opaque' });
+  assert.equal(bodies[1].messages[2].role, 'user');
+});
+
+test('streamed tool calls are validated as a complete batch before delivery', async () => {
+  const model = 'fixture/stream';
+  for (const reason of ['tool_calls', 'length']) {
+    const provider = new OpenRouterProvider({ apiKey: 'fixture', fetch: withModelCatalog(model, async () => sseResponse([
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: 'ok', type: 'function', function: { name: 'read', arguments: '{}' } }] } }] },
+      { choices: [{ finish_reason: reason, delta: { tool_calls: [{ index: 1, id: 'bad', type: 'function', function: { name: 'write', arguments: '{"text":"' } }] } }] }
+    ])) });
+    const events = [];
+    const collect = async () => {
+      for await (const event of provider.stream({ model, messages: [{ role: 'user', content: 'test' }] })) events.push(event);
+    };
+    if (reason === 'length') {
+      await collect();
+      assert.equal(events.at(-1).response.terminationReason, 'output_limit');
+    } else await assert.rejects(collect, error => error.retryable && error.diagnostic.eventType === 'invalid_tool_arguments');
+    assert.equal(events.some(event => event.type === 'tool_call'), false);
+  }
+});
+
+test('an interrupted tool stream cannot dispatch valid argument prefixes', async () => {
+  const model = 'fixture/stream';
+  const chunk = { choices: [{ delta: { tool_calls: [{ index: 0, id: 'one', type: 'function', function: { name: 'write', arguments: '{}' } }] } }] };
+  const provider = new OpenRouterProvider({ apiKey: 'fixture', fetch: withModelCatalog(model, async () =>
+    new Response(`data: ${JSON.stringify(chunk)}\n\n`, { headers: { 'content-type': 'text/event-stream' } })) });
+  await assert.rejects(async () => {
+    for await (const event of provider.stream({ model, messages: [{ role: 'user', content: 'test' }] }))
+      assert.notEqual(event.type, 'tool_call');
+  }, error => !error.retryable && error.code === 'malformed_response');
+});

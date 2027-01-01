@@ -284,6 +284,13 @@ export class LocalCommandExecution implements CommandExecution {
     options.signal?.throwIfAborted();
     if (this.reconciliation.unresolved.length > 0)
       return { kind: 'not_started', diagnostic: 'Process lifetime is unresolved for this command authority. Inspect Processes and reconcile the blocking records before starting a command.' };
+    // Reclaim the oldest completed captures under pressure. expire persists the
+    // terminal receipt first, so later queries and acknowledgements still work.
+    for (const [id, record] of this.completed) {
+      if (this.reservedCapturedBytes + this.options.maxCapturedBytes <= this.limits.maxTotalCapturedBytes) break;
+      if (record.retention) await this.expire(id);
+    }
+    options.signal?.throwIfAborted();
     if (this.active.size >= this.limits.maxActiveProcesses)
       return { kind: 'not_started', diagnostic: 'Maximum active process count reached.' };
     if (
@@ -295,7 +302,7 @@ export class LocalCommandExecution implements CommandExecution {
       this.reservedCapturedBytes + this.options.maxCapturedBytes >
       this.limits.maxTotalCapturedBytes
     )
-      return { kind: 'not_started', diagnostic: 'Maximum total captured process bytes reached.' };
+      return { kind: 'not_started', diagnostic: 'Maximum total captured process bytes reached. Wait for active commands to finish before retrying.' };
     if (request.pty)
       return { kind: 'not_started', diagnostic: 'PTY mode is unavailable for local supervised commands.' };
     const id = 'proc_' + randomUUID();
@@ -428,7 +435,12 @@ export class LocalCommandExecution implements CommandExecution {
       options.signal.addEventListener('abort', record.abortListener, { once: true });
       if (options.signal.aborted) record.abortListener();
     }
+    const deadline = performance.now() + request.yieldMs;
     await this.waitForActivity(record, request.yieldMs, 0, options.observationSignal);
+    // Output often precedes exit by just one supervisor round trip. Give short
+    // commands a bounded chance to settle without delaying interactive polls.
+    if (record.status === 'running' && record.cursor > 0)
+      await this.waitForActivity(record, Math.min(150, deadline - performance.now()), undefined, options.observationSignal);
     return { kind: 'started', result: await this.query(id, request.outputTokenBudget, 0, 0, request.owner, options.observationSignal) };
   }
 
@@ -1160,20 +1172,23 @@ export class LocalCommandExecution implements CommandExecution {
   private waitForActivity(
     record: ManagedProcess,
     yieldMs: number,
-    afterCursor: number,
+    afterCursor: number | undefined,
     observationSignal?: AbortSignal
   ): Promise<void> {
-    if (observationSignal?.aborted || yieldMs <= 0 || record.status !== 'running' || record.cursor > afterCursor)
+    if (observationSignal?.aborted || yieldMs <= 0 || record.status !== 'running' || (afterCursor !== undefined && record.cursor > afterCursor))
       return Promise.resolve();
     return new Promise((resolve) => {
       const finish = () => {
         clearTimeout(timer);
-        record.activityWaiters.delete(finish);
+        record.activityWaiters.delete(onActivity);
         observationSignal?.removeEventListener('abort', finish);
         resolve();
       };
+      const onActivity = () => {
+        if (afterCursor !== undefined || record.status !== 'running') finish();
+      };
       const timer = setTimeout(finish, yieldMs);
-      record.activityWaiters.add(finish);
+      record.activityWaiters.add(onActivity);
       observationSignal?.addEventListener('abort', finish, { once: true });
       if (observationSignal?.aborted) finish();
     });

@@ -7,6 +7,7 @@ import {
   isWorkspaceFiles,
   type WorkspaceFiles
 } from '@agent-core/tools';
+import { ignoredPathHint } from '../../core/model-content.js';
 import { fileScope } from '../../core/resources.js';
 import { clampRequestedLimit, requireLocalToolConfiguration } from '../../core/configuration.js';
 import { builtInObservedFacts } from '../../core/read-observed-facts.js';
@@ -97,9 +98,11 @@ export async function searchText(
       input.mode === 'count' ? undefined : perFileLimit,
       context.signal
     );
+    const hint = ignoredPathHint(selection.entries.length, selection.omissions);
+    if (hint && !aggregate.diagnostic) aggregate.diagnostic = hint;
     if (selection.coverage === 'partial' && aggregate.status === 'completed') {
       aggregate.status = 'partial';
-      aggregate.diagnostic = `File discovery was partial: ${selection.causes.join(', ')}.`;
+      aggregate.diagnostic = `File discovery was partial: ${selection.causes.join(', ')}. ${aggregate.diagnostic ?? ''}`.trim();
     }
   } catch (error) {
     if (!context.signal?.aborted && error instanceof ToolInputError)

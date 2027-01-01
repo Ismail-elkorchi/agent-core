@@ -64,3 +64,13 @@ test('workspace file capabilities inherit ignore rules without host filesystem a
   assert.equal(result.kind, 'result', result.summary);
   assert.deepEqual(result.output.entries, []);
 });
+
+test('search explains how to include an explicitly ignored subtree', async t => {
+  const { root } = await fixture(t);
+  const { searchTextTool } = await import('@agent-core/tools-local');
+  const { invokeToolCall, jsonToolCall } = await import('../tool-call-helpers.js');
+  const result = await invokeToolCall(jsonToolCall('search_text', { path: 'packages/dist', query: 'needle' }),
+    [searchTextTool], { policy: { allowedRisks: ['read'] }, services: { rootedFileAuthority: root } });
+  assert.equal(result.output.examinedFileCount, 0, result.summary);
+  assert.match(result.output.diagnostic, /respectGitIgnore=false/);
+});

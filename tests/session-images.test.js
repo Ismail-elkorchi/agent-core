@@ -170,3 +170,16 @@ test('one image budget covers current input and selected history, including nati
     /image-capable model/
   );
 });
+
+test('a tool image is JSON-safe and identical across immediate delivery and replay', () => {
+  const window = new ModelWindow();
+  const input = { observationId: 'obs', turnIndex: 1, callId: 'call', toolName: 'view_image',
+    toolCallType: 'function', immediateContent: 'image', immediateImages: [
+      { type: 'bytes', data: new Uint8Array([1, 2, 3]), mediaType: 'image/png', detail: 'high' }
+    ] };
+  window.recordToolResult(input);
+  window.recordToolResult(input);
+  assert.deepEqual(window.toolResult('call').images, [
+    { type: 'base64', data: 'AQID', mediaType: 'image/png', detail: 'high' }
+  ]);
+});

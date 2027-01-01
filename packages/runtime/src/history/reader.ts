@@ -59,6 +59,12 @@ const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
 const MAX_SCANNED = 1000;
 const MAX_RESULTS = 100;
 
+class HistorySourceIdentityError extends Error {
+  constructor() {
+    super('History source identity mismatch. Retrieve the source again and copy its entire reference unchanged.');
+  }
+}
+
 /** Host-bound source access. Routing metadata and immutable ledger boundaries precede body reads. */
 export class HistoryReader {
   private searchIndex:
@@ -463,7 +469,7 @@ export class HistoryReader {
     const snapshot = captured ?? await this.snapshot(cut);
     if (source.event && this.options.events && cut.ledgerCoverage === 'authoritative') {
       if (source.entryId !== `event:${source.event.eventId}` || source.sha256 !== source.event.hash)
-        throw new Error('History source identity mismatch.');
+        throw new HistorySourceIdentityError();
       if (!(await snapshot.index.runs.has(source.event.runId))) return undefined;
       const head = await this.head(source.event.runId, cut, snapshot);
       if (source.event.sequence > head.sequence) return undefined;
@@ -476,7 +482,7 @@ export class HistoryReader {
       if (page.oversized) throw new HistorySourceTooLargeError(source, page.oversized.bytes);
       const record = page.records[0];
       if (record?.eventId !== source.event.eventId || record.hash !== source.event.hash)
-        throw new Error('History source identity mismatch.');
+        throw new HistorySourceIdentityError();
       const raw = !enrich ? publicEventEntry(record, null, new Map()) : undefined;
       if (!enrich) {
         const original = raw
@@ -506,7 +512,7 @@ export class HistoryReader {
     if (!metadata) return undefined;
     const entry = await this.sessionEntry(metadata, snapshot, maxSourceBytes);
     if (!sameHistorySource(sourceRef(source.sessionId, entry), source))
-      throw new Error('History source identity mismatch.');
+      throw new HistorySourceIdentityError();
     const original = await this.originalEntry(entry, maxSourceBytes - metadata.bytes);
     return { entry: original.entry, bytes: metadata.bytes + original.bytes, scanned: 1 };
   }
@@ -981,18 +987,18 @@ export class HistoryReader {
     if (source.sessionId !== this.options.session.id) return undefined;
     const snapshot = await this.snapshot(cut);
     if (source.event && this.options.events && cut.ledgerCoverage === 'authoritative') {
-      if (source.entryId !== `event:${source.event.eventId}` || source.sha256 !== source.event.hash) throw new Error('History source identity mismatch.');
+      if (source.entryId !== `event:${source.event.eventId}` || source.sha256 !== source.event.hash) throw new HistorySourceIdentityError();
       if (!(await snapshot.index.runs.has(source.event.runId))) return undefined;
       const head = await this.head(source.event.runId, cut, snapshot);
       if (source.event.sequence > head.sequence) return undefined;
       const page = await this.options.events.readMetadataRange(source.event.runId, { afterSequence: source.event.sequence - 1, through: head, limit: 1 });
       const record = page.records[0];
-      if (record?.reference.eventId !== source.event.eventId || record.reference.hash !== source.sha256) throw new Error('History source identity mismatch.');
+      if (record?.reference.eventId !== source.event.eventId || record.reference.hash !== source.sha256) throw new HistorySourceIdentityError();
       return this.eventMetadata(record, snapshot);
     }
     const metadata = (await snapshot.index.bySource.get(source.entryId));
     if (!metadata) return undefined;
-    if (!sameHistorySource(metadataSource(source.sessionId, metadata), source)) throw new Error('History source identity mismatch.');
+    if (!sameHistorySource(metadataSource(source.sessionId, metadata), source)) throw new HistorySourceIdentityError();
     return { ...metadata.context, source: metadataSource(source.sessionId, metadata), sourceBytes: metadata.bytes };
   }
 
@@ -1061,7 +1067,7 @@ export class HistoryReader {
           reason: 'source_too_large',
           bytes: error.bytes
         };
-      if (error instanceof Error && error.message === 'History source identity mismatch.')
+      if (error instanceof HistorySourceIdentityError)
         return unavailable(request.source, 'identity_mismatch');
       throw error;
     }
@@ -1321,11 +1327,13 @@ export class HistoryReader {
     );
     if ((request.query?.length ?? 0) > 4096)
       throw new Error('History query exceeds 4096 characters.');
-    const filter = hashJson(request.filter ?? {});
+    // Search has no "after" filter. Reuse its source-page fingerprint instead
+    // of asking the model to echo a second digest inside the query cursor.
+    const fingerprint = hashJson({ after: null, filter: request.filter ?? null });
     const queryFingerprint = hashJson({ query: request.query ?? '', filter: request.filter ?? {} });
-    const cursor = request.cursor ? decodeCursor(request.cursor) : undefined;
+    const cursor = request.cursor ? decodeCursor(request.cursor, fingerprint) : undefined;
     if (cursor && cursor.queryFingerprint !== queryFingerprint)
-      throw new Error('History cursor query mismatch.');
+      throw new Error('History cursor query mismatch. Repeat the original query and filter or omit the cursor to start a new search.');
     if (cursor && request.cut && hashJson(cursor.cut) !== hashJson(request.cut))
       throw new Error('History cursor source cut mismatch.');
     const cut = cursor?.cut ?? request.cut ?? (await this.capture());
@@ -1333,12 +1341,12 @@ export class HistoryReader {
     let state = this.searchIndex;
     const sameCut = state && hashJson(state.cut) === hashJson(cut);
     if (
-      state?.filter !== filter ||
+      state?.filter !== fingerprint ||
       (!cursor && (state.partialStart || state.unread.length > 0)) ||
       (!sameCut && !(await this.extendsCut(state.cut, cut)))
     ) {
       state = {
-        filter,
+        filter: fingerprint,
         cut,
         index: new HistorySearchIndex(),
         complete: false,
@@ -1361,7 +1369,7 @@ export class HistoryReader {
       state.next = encodeEntryCursor({
         cut,
         at,
-        fingerprint: hashJson({ after: null, filter: request.filter ?? null })
+        fingerprint
       });
       state.complete = false;
     }
@@ -1494,7 +1502,7 @@ export class HistoryReader {
           remaining = true;
           resume = encodeEntryCursor({ cut, at: after?.at ?? 0,
             ...(after && after.sequence >= 0 ? { sequence: after.sequence } : {}),
-            fingerprint: hashJson({ after: null, filter: request.filter ?? null }) });
+            fingerprint });
           break;
         }
         state.invalidAt = undefined;
@@ -1511,7 +1519,7 @@ export class HistoryReader {
         remaining = true;
         if (after) resume = encodeEntryCursor({ cut, at: after.at,
           ...(after.sequence >= 0 ? { sequence: after.sequence } : {}),
-          fingerprint: hashJson({ after: null, filter: request.filter ?? null }) });
+          fingerprint });
         break;
       }
       // On restart this position rereads the unreturned candidate and nothing before it.
@@ -1520,7 +1528,7 @@ export class HistoryReader {
         cut,
         at: position.at,
         ...(position.sequence >= 0 ? { sequence: position.sequence - 1 } : {}),
-        fingerprint: hashJson({ after: null, filter: request.filter ?? null })
+        fingerprint
       });
       remaining = true;
       if (items.length >= limit) break;
@@ -1746,15 +1754,14 @@ function encodeCursor(cursor: SearchCursor): string {
         ? {
             position: {
               at: position.at,
-              sequence: position.sequence,
-              fingerprint: position.fingerprint
+              sequence: position.sequence
             }
           }
         : {})
     })
   ).toString('base64url');
 }
-function decodeCursor(value: string): SearchCursor {
+function decodeCursor(value: string, fingerprint: string): SearchCursor {
   if (value.length > 256 * 1024) throw new Error('History cursor too large.');
   const parsed = parseJsonObject(JSON.parse(Buffer.from(value, 'base64url').toString('utf8')));
   if (
@@ -1768,6 +1775,7 @@ function decodeCursor(value: string): SearchCursor {
           position: encodeEntryCursor(
             parseEntryCursor({
               ...parseJsonObject(parsed.position),
+              fingerprint,
               cut: parseJsonObject(parsed.cut),
               format: 'agent-core.history-sources/1'
             })

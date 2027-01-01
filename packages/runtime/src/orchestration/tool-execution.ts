@@ -198,7 +198,9 @@ export class ToolCallExecutor {
             phase,
             target.callIndex,
             this.input.driverGeneration,
-            this.input.state().toolBatches
+            this.input.state().toolBatches,
+            // Include calls already dispatched but still acquiring their lease or recording intent.
+            (toolBatchId, callIndex) => this.active.has(callKey({ toolBatchId, callIndex }))
           )
         ) {
           return Object.freeze({ kind: 'blocked', reason: 'dependencies' });

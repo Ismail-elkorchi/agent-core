@@ -1,4 +1,4 @@
-export const APPLY_PATCH_PROMPT_GUIDE = `Send raw patch text with workspace-relative paths, without JSON or git diff headers.
+export const APPLY_PATCH_PROMPT_GUIDE = `Send raw patch text with file paths, without JSON or git diff headers.
 
 *** Begin Patch
 *** Add File: new/path

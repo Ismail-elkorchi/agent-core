@@ -442,14 +442,16 @@ export function isToolCallStartable(
   phase: AgentToolPhase,
   callIndex: number,
   driverGeneration: number,
-  batches: readonly AgentToolPhase[]
+  batches: readonly AgentToolPhase[],
+  starting?: (batchId: string, index: number) => boolean
 ): boolean {
   const state = phase.callStates[callIndex];
   if (state?.stage !== 'effect_ready' || state.effect.ticket.driverGeneration !== driverGeneration)
     return false;
   const active = batches.flatMap((batch) =>
     batch.callStates.flatMap((call, index) =>
-      (call.stage === 'effect_pending' || call.stage === 'outcome_unknown') &&
+      (call.stage === 'effect_pending' || call.stage === 'outcome_unknown' ||
+        (call.stage === 'effect_ready' && starting?.(batch.toolBatchId, index))) &&
       !batches.some(child => child.source.program?.parent.toolBatchId === batch.toolBatchId &&
         child.source.program.parent.callIndex === index && call.stage === 'effect_pending') ? [call] : []
     )

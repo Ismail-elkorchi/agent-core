@@ -147,7 +147,8 @@ export function resourceBlockedObservation(
   if (!Number.isFinite(waitMs) || waitMs < 0) throw new Error('Invalid resource wait duration.');
   const summary = blocker === 'steering'
     ? `Tool ${toolName} did not start: resource wait yielded to steering.`
-    : `Tool ${toolName} did not start: conflicting resources remained busy.`;
+    : `Tool ${toolName} did not start: conflicting resources remained busy. ` +
+      (blockingResourceIds.length ? `Wait for ${blockingResourceIds.join(', ')} before retrying.` : 'Retry separately after the current operation finishes.');
   return ownFailureObservation({
     kind: 'failure', execution: { state: 'not_started' }, summary,
     scope: failureScope(),

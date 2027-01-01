@@ -69,7 +69,7 @@ export interface RootedFileSelectionResult {
   }[];
 }
 interface IgnoreRules {
-  readonly base: string;
+  readonly prefix: string;
   readonly matcher: Ignore;
 }
 
@@ -108,6 +108,7 @@ export class RootedFileSelector {
     if (!Number.isSafeInteger(requestedDepth) || requestedDepth < 1)
       throw new ToolInputError('Rooted file traversal depth must be a positive integer.');
     const traversalDepth = Math.min(requestedDepth, this.limits.maxDepth);
+    const startPrefix = joinRootedPath(startPath, '');
     const entries: RootedSelectionEntry[] = [];
     const samples: RootedFileSelectionResult['omissionSamples'][number][] = [];
     const causes = new Set<string>();
@@ -160,7 +161,7 @@ export class RootedFileSelector {
         return [
           ...inherited,
           {
-            base: directory === '.' ? '' : directory,
+            prefix: joinRootedPath(directory, ''),
             matcher: createIgnore().add(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
           }
         ];
@@ -207,7 +208,7 @@ export class RootedFileSelector {
         visitedEntries += 1;
         const rootedDirectory = joinRootedPath(directory, dirent.name);
         const scopedPath =
-          startPath === '.' ? rootedDirectory : rootedDirectory.slice(startPath.length + 1);
+          rootedDirectory.slice(startPrefix.length);
         const type = dirent.type;
         const isDirectory = type === 'directory';
         if (reservedPath(this.root, rootedDirectory)) {
@@ -274,8 +275,8 @@ export class RootedFileSelector {
     let inherited: readonly IgnoreRules[] = [];
     let startIgnored = false;
     if (request.respectGitIgnore && startPath !== '.') {
-      let directory = '.';
-      const segments = startPath.split('/');
+      let directory = startPath.startsWith('/') ? '/' : '.';
+      const segments = startPath.split('/').filter(Boolean);
       for (const [index, segment] of segments.entries()) {
         throwIfAborted(request.signal);
         if (visitedEntries >= this.limits.maxVisitedEntries) {
@@ -381,13 +382,8 @@ function ignored(
 ): boolean {
   let result = false;
   for (const rule of rules) {
-    if (
-      rule.base !== '' &&
-      rootedDirectory !== rule.base &&
-      !rootedDirectory.startsWith(rule.base + '/')
-    )
-      continue;
-    const scoped = rule.base === '' ? rootedDirectory : rootedDirectory.slice(rule.base.length + 1);
+    if (!rootedDirectory.startsWith(rule.prefix)) continue;
+    const scoped = rootedDirectory.slice(rule.prefix.length);
     const tested = rule.matcher.test(scoped + (directory ? '/' : ''));
     if (tested.ignored) result = true;
     if (tested.unignored) result = false;
@@ -490,7 +486,7 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 function joinRootedPath(parent: string, name: string): string {
-  return parent === '.' ? name : `${parent}/${name}`;
+  return parent === '.' ? name : parent === '/' ? '/' + name : `${parent}/${name}`;
 }
 function nanosecondsToIso(value: string): string {
   return new Date(Number(BigInt(value) / 1_000_000n)).toISOString();

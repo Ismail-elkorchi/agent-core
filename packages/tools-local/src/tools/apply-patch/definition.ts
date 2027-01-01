@@ -61,21 +61,24 @@ export const applyPatchTool = defineTool({
       completed: tree.operations.length,
       total: tree.operations.length
     });
-    const requested = patchPaths(tree);
-    for (const item of [...requested, ...Object.keys(input.expectedOldSha256 ?? {})]) {
-      const canonical = canonicalFilePath(root, item);
-      if (canonical !== normalizePatchPath(item))
-        throw new ToolInputError(`Patch path is not canonical inside the rootPath: ${item}`, {
-          path: item,
-          canonical
-        });
+    const canonical = (item: string) => {
+      const name = canonicalFilePath(root, item);
+      if ((isWorkspaceFiles(root) || !root.allowsHostPaths) && name !== normalizePatchPath(item))
+        throw new ToolInputError(`Patch path is not canonical inside the rootPath: ${item}`, { path: item, canonical: name });
+      return name;
+    };
+    for (const operation of tree.operations) {
+      operation.path = canonical(operation.path);
+      if (operation.kind === 'update' && operation.moveTo) operation.moveTo = canonical(operation.moveTo);
     }
-    for (const pathname of Object.keys(input.expectedOldSha256 ?? {})) {
-      if (!tree.operations.some((operation) => operation.kind !== 'add'
-        && normalizePatchPath(operation.path) === normalizePatchPath(pathname)))
-        throw new ToolInputError(`Patch precondition has no source operation: ${pathname}`);
+    const hashes = new Map<string, string>();
+    for (const [pathname, hash] of Object.entries(input.expectedOldSha256 ?? {})) {
+      const name = canonical(pathname);
+      if (hashes.has(name) || !tree.operations.some(operation => operation.kind !== 'add' && operation.path === name))
+        throw new ToolInputError(`Patch precondition requires a unique source operation: ${pathname}`);
+      hashes.set(name, hash);
     }
-    return { ...input, dryRun: input.dryRun || context.policy.dryRunWrites === true, tree, limits };
+    return { ...input, ...(hashes.size ? { expectedOldSha256: Object.fromEntries(hashes) } : {}), dryRun: input.dryRun || context.policy.dryRunWrites === true, tree, limits };
   },
   deriveEffects(input, context) {
     const accesses = uniqueAccesses(
@@ -95,11 +98,3 @@ export const applyPatchTool = defineTool({
   isAvailable: (policy) => isRiskAllowed(policy, 'read') || isRiskAllowed(policy, 'write'),
   invoke: applyPatch
 });
-
-function patchPaths(tree: ParsedApplyPatch): string[] {
-  return tree.operations.flatMap((operation) =>
-    operation.kind === 'update' && operation.moveTo
-      ? [operation.path, operation.moveTo]
-      : [operation.path]
-  );
-}

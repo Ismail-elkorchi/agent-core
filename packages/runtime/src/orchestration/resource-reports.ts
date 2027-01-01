@@ -124,14 +124,14 @@ export function createResourceReportTool(scope: ResourceReportScope) {
     maxBytes: z.number().int().min(1024).max(65_536).optional(),
     branchId: z.string().optional()
   };
-  const schema = z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('pending'), after: z.string().max(8192).optional(), ...bounds }),
-    z.strictObject({ kind: z.literal('committed'), runId: z.string().min(1),
+  const schema = z.union([
+    z.strictObject({ after: z.string().max(8192).optional(), ...bounds }),
+    z.strictObject({ runId: z.string().min(1),
       after: z.number().int().min(-1).optional(), ...bounds })
   ]);
   return grantContextControlTool(scopedTool({
     name: 'resource_reports_read', root: 'history', mode: 'read', schema,
-    description: 'Read bounded public resource reports for this session branch. Pending means acknowledgement unfinished; a committed receipt may already exist. For committed reports supply the original runId. Continue with next as after; an oversized source is explicitly identified and can be skipped by advancing. Protected output is never exposed.',
+    description: 'Use {} for pending resource acknowledgements or {"runId":"..."} for committed receipts. Continue with next as after.',
     async canonicalize(value) {
       const snapshot = await scope.repository.sourceSnapshot(scope.session);
       if (value.branchId !== undefined && value.branchId !== snapshot.branchId) throw new Error('Resource report branch changed.');
@@ -144,10 +144,10 @@ export function createResourceReportTool(scope: ResourceReportScope) {
       if (request.branchId !== snapshot.branchId) throw new Error('Resource report branch changed after authorization.');
       const bounds = { ...(request.limit === undefined ? {} : { limit: request.limit }),
         ...(request.maxBytes === undefined ? {} : { maxBytes: request.maxBytes }) };
-      if (request.kind === 'pending') {
+      if (!('runId' in request)) {
         return readPendingResourceReports(scope, {
-        ...bounds, ...(request.after === undefined ? {} : { after: request.after })
-      });
+          ...bounds, ...(request.after === undefined ? {} : { after: request.after })
+        });
       }
       return readResourceReleaseReports(scope, { ...bounds, runId: request.runId,
         ...(request.after === undefined ? {} : { afterSequence: request.after }) });

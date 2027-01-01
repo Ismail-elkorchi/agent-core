@@ -68,8 +68,9 @@ function assertPartialFacts(text, { presentation = 'complete', kind = 'result', 
   assert.match(text, /"omitted":\{"files":7\}/);
   assert.match(text, /"causes":\["result_limit"\]/);
   assert.ok(text.includes(`Presentation coverage: ${presentation}.`));
-  assert.ok(text.includes(`Invocation disposition: ${kind}; execution state: ${execution}.`));
-  for (const label of ['Original result coverage:', 'Presentation coverage:', 'Invocation disposition:'])
+  const settled = kind === 'result' && execution === 'settled';
+  assert.equal(text.includes(`Invocation disposition: ${kind}; execution state: ${execution}.`), !settled);
+  for (const label of ['Original result coverage:', 'Presentation coverage:', ...(settled ? [] : ['Invocation disposition:'])])
     assert.equal(text.split(label).length - 1, 1, `${label} is disclosed exactly once`);
 }
 
@@ -156,7 +157,7 @@ test('running process presentation keeps control JSON first and discloses active
   assert.equal(formatted, true, 'the actual process formatter must succeed without fallback');
   const delivered = (await store.projectToolObservation(committed)).modelText;
   assert.deepEqual(JSON.parse(delivered.split('\n\n', 1)[0]), {
-    status: 'running', outputCoverage: 'complete', processId: 'process-1', cursorStart: 0, cursorEnd: 5
+    status: 'running', poll: { tool: 'write_stdin', afterCursor: 5 }, outputCoverage: 'complete', processId: 'process-1', cursorStart: 0, cursorEnd: 5
   });
   assert.match(delivered, /\n\nready\n\nInvocation disposition: result; execution state: active\./);
   assert.deepEqual((await resolveToolObservation(committed.original)).output, output);
@@ -556,4 +557,19 @@ test('small selected content survives failed canonical artifact storage without 
   assert.equal((await store.projectToolObservation(committed)).modelText, selected[0].text);
   assert.equal((await resolveToolObservation(committed.original)).output, 'exact original');
   assert.match(committed.durableStorageDegraded.message, /presentation storage unavailable/);
+});
+
+test('ordinary tool output and context controls have independent delivery budgets', async () => {
+  const { grantContextControlTool } = await import('@agent-core/runtime');
+  const control = grantContextControlTool({ ...tool, effectEnvelope: { accesses: [{ mode: 'read', scope: 'history' }], lockScopes: [] } }, 'read');
+  const store = new ObservationStore({ artifacts: new InMemoryArtifactRepository(), maxPresentationBytes: 65536, maxControlBytes: 8192 });
+  const value = observation('x'.repeat(12000));
+  for (const selected of [tool, control]) {
+    const committed = await store.commitToolObservation({ turnIndex: 1, call, tool: selected, observation: value });
+    const text = (await store.projectToolObservation(committed)).modelText;
+    if (selected === control) {
+      assert.ok(Buffer.byteLength(text) <= 8192);
+      assert.match(text, /Delivery limit 8192 bytes/);
+    } else assert.ok(text.includes('x'.repeat(12000)));
+  }
 });

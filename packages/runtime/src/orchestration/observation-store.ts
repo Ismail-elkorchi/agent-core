@@ -1,3 +1,4 @@
+import { contextControlRole } from '../context/recovery.js';
 import { textRange } from '../history/reader.js';
 import { resolveToolModelContent, storedToolObservation, type StoredToolObservation } from './observation-source.js';
 import { randomUUID } from 'node:crypto';
@@ -52,12 +53,15 @@ export class ObservationStore {
   private readonly artifacts: ArtifactRepository | undefined;
   private readonly resizedPresentationArtifacts = new WeakMap<CommittedToolObservation, PublicArtifactRef>();
   private readonly maxPresentationBytes: number | undefined;
+  private readonly maxControlBytes: number | undefined;
   constructor(options: {
+    readonly maxControlBytes?: number;
     readonly artifacts?: ArtifactRepository;
     /** UTF-8 bytes of delivered text and artifact references; image admission remains model-owned. */
     readonly maxPresentationBytes?: number;
   } = {}) {
     this.artifacts = options.artifacts;
+    this.maxControlBytes = options.maxControlBytes;
     this.maxPresentationBytes = options.maxPresentationBytes;
     if (this.maxPresentationBytes !== undefined &&
         (!Number.isSafeInteger(this.maxPresentationBytes) || this.maxPresentationBytes < 1024))
@@ -159,14 +163,14 @@ export class ObservationStore {
     ]);
     // Only derived presentation changes. The original result, execution state,
     // coverage and selected full presentation remain independently retrievable.
-    if (this.maxPresentationBytes !== undefined &&
-        Buffer.byteLength(serializeToolModelContent(modelContent)) > this.maxPresentationBytes) {
+    const maxBytes = contextControlRole(input.tool) ? this.maxControlBytes ?? this.maxPresentationBytes : this.maxPresentationBytes;
+    if (maxBytes !== undefined && Buffer.byteLength(serializeToolModelContent(modelContent)) > maxBytes) {
       try {
         modelContent = (await this.boundedPresentation({
           toolName: input.call.name, selected: selectedContent, observation: durableObservation,
-          maxBytes: this.maxPresentationBytes, causes: presentationCauses,
+          maxBytes, causes: presentationCauses,
           requireByteLimit: true,
-          notice: `Full selected text and artifact references are preserved in the attached presentation artifact.${durableStorageDegraded ? ' Original observation storage is unavailable; the presentation artifact does not replace the original structured observation.' : ''}`
+          notice: `Delivery limit ${String(maxBytes)} bytes. Read the attached artifact for the full result.${durableStorageDegraded ? ' Original observation storage is unavailable; the presentation artifact does not replace the original structured observation.' : ''}`
         })).modelContent;
       } catch (error) {
         // Failure to preserve the selected original is not permission to discard it.
@@ -259,7 +263,7 @@ export class ObservationStore {
     });
     const notice = `${serializeToolModelContent(toolModelContentFacts(input.observation, {
       coverage: 'partial', causes: [...input.causes ?? [], 'presentation_limit']
-    }))}\n${input.notice ?? 'Full selected content remains available in the attached presentation artifact.'}`;
+    }))}\n${input.notice ?? 'Read the attached artifact for the full result.'}`;
     const suffix: readonly ToolContent[] = [
       { type: 'text', text: notice },
       ...input.selected.filter(part => part.type === 'image'),

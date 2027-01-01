@@ -435,9 +435,9 @@ async function withParent<T>(root: RootedFileAuthority, targetPath: string, acti
 
 function splitParent(filePath: string): { readonly parent: string; readonly leaf: string } {
   const index = filePath.lastIndexOf('/');
-  return index < 0 ? { parent: '.', leaf: filePath } : { parent: filePath.slice(0, index), leaf: filePath.slice(index + 1) };
+  return index < 0 ? { parent: '.', leaf: filePath } : { parent: filePath.slice(0, index) || '/', leaf: filePath.slice(index + 1) };
 }
-function joinParent(filePath: string, sibling: string): string { const { parent } = splitParent(filePath); return parent === '.' ? sibling : `${parent}/${sibling}`; }
+function joinParent(filePath: string, sibling: string): string { const { parent } = splitParent(filePath); return path.posix.join(parent, sibling); }
 async function assertCurrentFile(root: RootedFileAuthority, filePath: string, expectedSha256: string, expectedIdentity: RootedFileIdentity): Promise<void> {
   const file = await root.openFile(filePath);
   try {

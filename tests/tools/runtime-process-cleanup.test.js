@@ -676,3 +676,22 @@ test('steering accepted with a final response cannot yield observations in the n
   assert.equal(second.terminal.executionStatus, 'completed');
   assert.equal(observed, true);
 });
+
+test('conflicting commands in one batch wait for dispatch beyond the external lease timeout', async (t) => {
+  const state = await setup();
+  t.after(async () => { await state.manager.close(); await rm(state.root, { recursive: true, force: true }); });
+  const batch = toolResponse('exec_command', { command: 'sleep 1.2 && printf first' });
+  batch.toolCalls.push({ ...batch.toolCalls[0], id: 'second-command', input: { kind: 'json', value: { command: 'printf second' } } });
+  const provider = new Provider([batch, done]);
+  const runtime = createRuntime({ ...state, provider, tools: [execCommandTool] });
+  const runId = 'conflicting-commands';
+  const result = await runtime.run({ runId, task: 'Run both commands.' }).result;
+  assert.equal(result.terminal.executionStatus, 'completed');
+  const ended = (await records(state.events, runId)).filter(event => event.type === 'tool.ended');
+  assert.equal(ended.length, 2);
+  for (const event of ended) {
+    const observation = await resolveToolObservation(event.observation, state.artifacts);
+    assert.equal(observation.output.status, 'exited', observation.summary);
+    assert.equal(observation.output.exitCode, 0);
+  }
+});

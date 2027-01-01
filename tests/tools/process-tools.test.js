@@ -587,7 +587,7 @@ test('terminal records release capture budgets before late acknowledgment', asyn
   const { root, manager } = await processContext({
     maxCapturedBytes: 1_024,
     maxTotalCapturedBytes: 1_024,
-    completedRetentionMs: 20
+    completedRetentionMs: 60_000
   });
   const processIds = [];
   for (let index = 0; index < 4; index += 1) {
@@ -608,7 +608,6 @@ test('terminal records release capture budgets before late acknowledgment', asyn
     while (result.status === 'running')
       result = await manager.query(result.processId, 100, 50, result.cursorEnd, owner);
     processIds.push(result.processId);
-    await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal((await manager.unreportedTerminalProcesses(owner.runId)).length, 1);
   }
   for (const processId of processIds) {

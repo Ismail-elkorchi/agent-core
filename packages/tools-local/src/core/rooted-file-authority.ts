@@ -112,6 +112,7 @@ export class RootedFileAuthority {
   readonly #rootMountId: string;
   readonly #identity: RootIdentity;
   readonly #deniedRootEntries: ReadonlySet<string>;
+  readonly #hostPaths: boolean;
   #closed = false;
 
   private constructor(
@@ -119,8 +120,10 @@ export class RootedFileAuthority {
     rootFd: number,
     rootMountId: string,
     rootIdentity: RootIdentity,
-    deniedRootEntries: ReadonlySet<string>
+    deniedRootEntries: ReadonlySet<string>,
+    hostPaths: boolean
   ) {
+    this.#hostPaths = hostPaths;
     this.#displayPath = displayPath;
     this.#rootFd = rootFd;
     this.#rootMountId = rootMountId;
@@ -129,7 +132,7 @@ export class RootedFileAuthority {
     ownedRoots.add(this);
   }
 
-  static adopt(rootPath: string, options: RootedFileAuthorityOptions = {}): RootedFileAuthority {
+  static adopt(rootPath: string, options: RootedFileAuthorityOptions & { readonly allowHostPaths?: boolean } = {}): RootedFileAuthority {
     if (process.platform !== 'linux') {
       throw new Error(
         `Root-bound host file access is unavailable on ${process.platform}; this platform lacks the required package-owned handle-relative resolver.`
@@ -157,7 +160,7 @@ export class RootedFileAuthority {
         inode: String(stat.ino),
         mountId
       });
-      return new RootedFileAuthority(displayPath, rootFd, mountId, rootIdentity, denied);
+      return new RootedFileAuthority(displayPath, rootFd, mountId, rootIdentity, denied, options.allowHostPaths === true);
     } catch (error) {
       if (rootFd !== undefined) closeSync(rootFd);
       throw error;
@@ -198,7 +201,8 @@ export class RootedFileAuthority {
         derived,
         this.#rootMountId,
         this.#identity,
-        denied
+        denied,
+        this.#hostPaths
       );
       derived = undefined;
       return authority;
@@ -214,7 +218,22 @@ export class RootedFileAuthority {
 
   canonicalPath(requestedPath: string): string {
     this.#assertOpen();
-    return normalizeRootedPath(requestedPath, this.#deniedRootEntries);
+    return this.#normalize(requestedPath, false);
+  }
+
+  get allowsHostPaths(): boolean { return this.#hostPaths; }
+
+  #normalize(requestedPath: string, internal: boolean): string {
+    if (!this.#hostPaths || !requestedPath.trim())
+      return normalizeRootedPath(requestedPath, this.#deniedRootEntries, internal);
+    // Keep one spelling per target. Local paths stay relative to the pinned
+    // workspace, external paths start at the filesystem root.
+    const absolute = path.resolve(this.#displayPath, requestedPath);
+    const relative = path.relative(this.#displayPath, absolute);
+    const external = relative === '..' || relative.startsWith('../');
+    const name = external ? absolute.slice(1) : relative;
+    const clean = normalizeRootedPath(name || '.', this.#deniedRootEntries, internal);
+    return external ? (clean === '.' ? '/' : '/' + clean) : clean;
   }
 
   isReservedPath(requestedPath: string): boolean {
@@ -281,12 +300,12 @@ export class RootedFileAuthority {
 
   async inspectPath(requestedPath: string): Promise<RootedPathStatus> {
     const rootedDirectory = this.canonicalPath(requestedPath);
-    if (rootedDirectory === '.') {
-      const directory = await this.openDirectory('.');
+    if (rootedDirectory === '.' || rootedDirectory === '/') {
+      const directory = await this.openDirectory(rootedDirectory);
       try {
         return Object.freeze({
           kind: 'directory',
-          path: '.',
+          path: rootedDirectory,
           identity: directory.identity,
           mode: directory.mode
         });
@@ -353,7 +372,7 @@ export class RootedFileAuthority {
     const segments = rootedDirectory.split('/');
     segments.pop();
     const missing: string[] = [];
-    for (let index = 0; index < segments.length; index += 1) {
+    for (let index = rootedDirectory.startsWith('/') ? 1 : 0; index < segments.length; index += 1) {
       const candidate = segments.slice(0, index + 1).join('/');
       if (missing.length > 0) {
         missing.push(candidate);
@@ -443,7 +462,7 @@ export class RootedFileAuthority {
       const identity = Object.freeze({
         device: String(stat.dev),
         inode: String(stat.ino),
-        mountId: this.#rootMountId
+        mountId: readMountId(directory.handle.fd)
       });
       const commandPath = `/proc/${String(process.pid)}/fd/${String(directory.handle.fd)}`;
       let closed = false;
@@ -470,7 +489,7 @@ export class RootedFileAuthority {
   }
 
   async [openMutationDirectory](requestedPath: string): Promise<RootedMutationDirectory> {
-    const rootedDirectory = normalizeRootedPath(requestedPath, this.#deniedRootEntries, true);
+    const rootedDirectory = this.#normalize(requestedPath, true);
     const directory = await this.#openDirectorySegments(
       rootedDirectory === '.' ? [] : rootedDirectory.split('/'),
       requestedPath
@@ -593,10 +612,12 @@ export class RootedFileAuthority {
     // This path is the package-owned descriptor reference itself. Following
     // that one procfs magic link duplicates the held authority; every
     // caller-controlled component opened below it still uses O_NOFOLLOW.
-    let current = await open(fdPath(this.#rootFd), fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
+    const external = this.#hostPaths && segments[0] === '';
+    let current = await open(external ? '/' : fdPath(this.#rootFd), fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
     try {
       this.#assertMount(current.fd, requestedPath);
       for (const segment of segments) {
+        if (!segment) continue;
         let next: FileHandle;
         try {
           next = await open(
@@ -637,6 +658,7 @@ export class RootedFileAuthority {
   }
 
   #assertMount(fd: number, requestedPath: string): void {
+    if (this.#hostPaths) return;
     const mountId = readMountId(fd);
     if (mountId !== this.#rootMountId) {
       throw new ToolInputError(`Path crosses the adopted root mount: ${requestedPath}`, {
@@ -810,7 +832,7 @@ function normalizeLeafName(name: string): string {
 }
 
 function joinPath(parent: string, name: string): string {
-  return parent === '.' ? name : `${parent}/${name}`;
+  return parent === '.' ? name : parent === '/' ? '/' + name : `${parent}/${name}`;
 }
 
 function ownDeniedEntries(values: readonly string[]): ReadonlySet<string> {

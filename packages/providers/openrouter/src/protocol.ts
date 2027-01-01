@@ -35,6 +35,12 @@ export function chatProtocolMessages(
         });
       continue;
     }
+    // A reasoning-only turn ends with protocol state and no visible item.
+    // Close it exactly as at end-of-input before admitting the next user turn.
+    if (fields && item.role === 'user') {
+      messages.push({ role: 'assistant', content: null, ...fields });
+      fields = undefined;
+    }
     if (fields && item.role !== 'assistant')
       throw new ModelProviderError({
         provider: 'openrouter',

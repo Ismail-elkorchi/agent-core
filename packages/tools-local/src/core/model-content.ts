@@ -19,14 +19,21 @@ type PathSelectionOutput = z.output<typeof findFilesOutputSchema> | z.output<typ
 const text = (value: string): ToolContent => ({ type: 'text', text: value });
 const json = (value: unknown): string => JSON.stringify(value);
 
+export function ignoredPathHint(count: number, omissions: readonly { cause: string }[]): string | undefined {
+  return count === 0 && omissions.some(item => item.cause === 'gitignored')
+    ? 'Git ignore rules excluded paths. Retry with respectGitIgnore=false to include them.' : undefined;
+}
+
 export function buildPathSelectionContent({
   observation
 }: ToolModelContentRequest<unknown, PathSelectionOutput>): readonly ToolContent[] {
   if (observation.kind === 'failure') return defaultToolModelContent(observation);
   const output: PathSelectionOutput = observation.output;
   const { entries, ...facts } = output;
+  const hint = ignoredPathHint(entries.length, output.omissions);
   return [
     text(json(facts)),
+    ...(hint ? [text(hint)] : []),
     text(entries.map(({ path, type, ...metadata }) =>
       `${json(path)} (${type})${Object.keys(metadata).length ? ` ${json(metadata)}` : ''}`
     ).join('\n'))
@@ -41,8 +48,8 @@ export function buildReadFilesContent({
   return [
     text(`Requested file ranges: ${output.coverage}. Returned ${String(output.returnedFiles)} of ${String(output.requestedFiles)}.`),
     ...(output.failures.length ? [text(json({ failures: output.failures }))] : []),
-    ...output.files.flatMap(({ content, eof, truncated, ...source }) => [
-      text(`${json(source)}\n${eof ? 'Range reaches end of file.' : 'More file content follows.'}${truncated ? ' File content is partial.' : ''}`),
+    ...output.files.flatMap(({ content, path, startLine, lineCount, nextStartLine, fullFileSha256, eof, truncated }) => [
+      text(json({ path, startLine, lineCount, nextStartLine, fullFileSha256, eof, ...(truncated ? { truncated } : {}) })),
       text(content)
     ])
   ];
@@ -69,6 +76,7 @@ function processResultContent(output: ProcessOutput): readonly ToolContent[] {
   return [
     text(json({
       status: output.status,
+      ...(output.status === 'running' ? { poll: { tool: 'write_stdin', afterCursor: output.cursorEnd } } : {}),
       ...(output.finalizationPending ? { finalizationPending: true } : {}),
       ...(output.deadline ? { deadline: output.deadline } : {}),
       ...(output.exitCode === undefined ? {} : { exitCode: output.exitCode }),
@@ -85,7 +93,7 @@ function processResultContent(output: ProcessOutput): readonly ToolContent[] {
     })),
     ...(combined.segments.length || combined.observedBytes ? [text(renderCommandOutput(combined))] : []),
     ...(output.status === 'running' && output.cursorStart === output.cursorEnd
-      ? [text('No fresh output; still running. Await progress with write_stdin, afterCursor=cursorEnd, and a longer yieldMs. Waiting ends on output, termination, or the wait limit.')]
+      ? [text('No fresh output, still running. Use write_stdin, afterCursor=cursorEnd, and a longer yieldMs.')]
       : [])
   ];
 }
