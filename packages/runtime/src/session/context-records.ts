@@ -153,6 +153,7 @@ export function decodeContextTransitionEntry(value: unknown): SessionContextTran
     idempotencyKey: entry.transition.idempotencyKey,
     selection: {
       retained: entry.window.selection.retained,
+      ...(entry.window.selection.handoff ? { handoff: entry.window.selection.handoff } : {}),
       ...(entry.window.selection.materials ? { materials: entry.window.selection.materials } : {}),
       ...(entry.window.selection.skills ? { skills: entry.window.selection.skills } : {}),
       ...(entry.window.selection.sessionState ? { sessionState: entry.window.selection.sessionState } : {}),

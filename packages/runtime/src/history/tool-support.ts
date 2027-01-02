@@ -6,8 +6,6 @@ import {
 } from '@agent-core/tools';
 import { parseJsonObject, parseJsonValue, type JsonObject } from '@agent-core/json';
 
-export { sourceSchema } from './schema.js';
-
 export function scopedTool(input: {
   readonly name: string;
   readonly description: string;

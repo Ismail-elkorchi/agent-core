@@ -70,7 +70,7 @@ test('latest makes byte-limited gaps and abbreviated context explicit', async ()
   const controller = new AbortController();
   controller.abort(new Error('stop latest'));
   await assert.rejects(reader.latest({ signal: controller.signal }), /stop latest/);
-  assert(createHistoryTools({ history: reader }).some(tool => tool.name === 'history_find'));
+  assert(createHistoryTools({ history: reader }).some(tool => tool.name === 'history_search'));
 });
 
 test('latest output bounds preserve exact source identity when text is truncated', async () => {

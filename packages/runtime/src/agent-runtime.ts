@@ -12,7 +12,7 @@ import { inspectSessionOperational, type ContextOperationalInspectionPage } from
 import { commitResourceRelease } from './orchestration/resource-settlement.js';
 import { resolveEffectiveToolCatalog, resolveToolHostEligibility, type EffectiveCapabilitySnapshot } from './run/capabilities.js';
 import { NativeContextIncompatibilityError } from './orchestration/model-change.js';
-import { parseContextControlPolicy, parseOutputReservationPolicy, resolveOutputReservation, contextControlRole, type ContextControlPolicy, type OutputReservationPolicy, assembleContextControlRequest, contextControlReserve, contextControlPreview, contextControlSteering } from './context/recovery.js';
+import { COMPACT_TOOL_ID, parseContextControlPolicy, parseOutputReservationPolicy, resolveOutputReservation, contextControlRole, type ContextControlPolicy, type OutputReservationPolicy, assembleContextControlRequest, contextControlReserve, contextControlPreview, contextControlSteering } from './context/recovery.js';
 import { resolveToolModelContent } from './orchestration/observation-source.js';
 import { NativeContextTransitionRequired, type RequestPresentation } from './inference/input.js';
 import type { SessionStateSnapshot } from './session/session-state.js';
@@ -3594,13 +3594,16 @@ export class AgentRuntime {
     // These are bounded presentations of the existing request, never additional authority.
     const currentRequest = contextControlPreview(ordinary.input.task, this.contextControlPolicy.currentRequestBytes);
     const steering = contextControlSteering(ordinary.snapshot.instructions.filter(item => item.provenance === 'steering'), this.contextControlPolicy);
-    const sessionState = await context.inspectSessionState(inspection.cut, this.contextControlPolicy.statePreviewBytes);
-    const content = JSON.stringify({
+
+    const compact = tools.find(tool => isContextActivationTool(tool) && tool.implementationId === COMPACT_TOOL_ID);
+    const content = JSON.stringify(compact && !tools.some(tool => tool !== compact && isContextActivationTool(tool)) ? {
+      handoffTool: compact.name, currentRequest, steering, rejectedTransitions: rejectionMessages
+    } : {
       currentRequest: { ...currentRequest, runId: ordinary.runId,
         sourceIdentity: { kind: 'accepted_run_input', runId: ordinary.runId } },
       steering: { ...steering, sourceIdentity: { kind: 'effective_steering', runId: ordinary.runId, turnId: ordinary.snapshot.record.turnId } },
       conflict, attempt: attempts + 1, maximumAttempts: this.contextControlPolicy.requestsPerBoundary, inventory: manifest,
-      sessionState: { ...sessionState, authority: 'fallible_model_interpretation' },
+      sessionState: { ...await context.inspectSessionState(inspection.cut, this.contextControlPolicy.statePreviewBytes), authority: 'fallible_model_interpretation' },
       legalTransitions: inspection.legalTransitions,
       sourceBudget: inspection.budget,
       recentRecoveryResults: probe ? [] : recoveryResults,
@@ -4292,18 +4295,24 @@ export class AgentRuntime {
       const originTools = this.catalogTools.get(originCatalog.revision) ?? this.tools;
       let toolCallId: string | undefined;
       let originInput: import('@agent-core/persistence').ProtectedArtifactRef | undefined;
+      let handoff = false;
+      let mixedBatch = false;
       for (const source of toolSources) {
-        retained.set(source.entryId, source);
         const entry = await this.options.context.history.resolve(source, cut, 1024 * 1024);
         if (entry?.type === 'tool_call' && entry.callIndex === transition.toolInvocation.callIndex) {
           const name = decodeToolCall(entry.call).name;
           const definition = originTools.find(tool => tool.name === name);
           const captured = originCatalog.entries.find(tool => tool.name === name);
           const current = definition ? captureToolCatalog([definition]).entries[0] : undefined;
-          if (isContextActivationTool(definition) && current && captured && hashJson(current) === hashJson(captured))
+          if (isContextActivationTool(definition) && current && captured && hashJson(current) === hashJson(captured)) {
             toolCallId = entry.callId;
+            handoff = definition?.implementationId === COMPACT_TOOL_ID;
+          }
         }
-        if (entry?.type === 'assistant') originInput = entry.inferenceInput;
+        if (entry?.type === 'assistant') {
+          originInput = entry.inferenceInput;
+          mixedBatch = (entry.output?.filter(item => item.type === 'tool_call').length ?? 0) > 1;
+        }
       }
       let acknowledged = false;
       let cursor: string | undefined;
@@ -4336,6 +4345,10 @@ export class AgentRuntime {
         }
         cursor = page.cursor;
       } while (cursor);
+      // The fresh window already carries the handoff. Keep mixed exchanges and
+      // native acknowledgements intact, and never remove protected sources.
+      if (!handoff || mixedBatch || acknowledged || toolSources.some(source => retained.has(source.entryId)))
+        for (const source of toolSources) retained.set(source.entryId, source);
     }
     const completed = await this.options.context.selectSources(cut, {
       retain: [...retained.values()]

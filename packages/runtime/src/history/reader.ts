@@ -982,6 +982,31 @@ export class HistoryReader {
     };
   }
 
+  /** Resolve a model reference within the authorized branch and captured ledger head. */
+  async resolveRef(ref: string, cut: HistorySourceCut): Promise<HistorySourceRef> {
+    const snapshot = await this.snapshot(cut);
+    const event = /^e:(\d+):(.+)$/u.exec(ref);
+    if (event?.[2] && this.options.events && cut.ledgerCoverage === 'authoritative') {
+      const sequence = Number(event[1]);
+      const runId = event[2];
+      if (Number.isSafeInteger(sequence) && sequence >= 0 && await snapshot.index.runs.has(runId)) {
+        const head = await this.head(runId, cut, snapshot);
+        if (sequence <= head.sequence) {
+          const page = await this.options.events.readMetadataRange(runId, { afterSequence: sequence - 1, through: head, limit: 1 });
+          const record = page.records[0];
+          if (record?.reference.sequence === sequence) {
+            const item = await this.eventMetadata(record, snapshot);
+            if (item) return item.source;
+          }
+        }
+      }
+    } else {
+      const entry = await snapshot.index.bySource.get(ref);
+      if (entry) return metadataSource(cut.sessionId, entry);
+    }
+    throw new ToolInputError('History ref unavailable. Search again in the current branch.');
+  }
+
   async metadata(source: HistorySourceRef, cut: HistorySourceCut): Promise<HistorySourceMetadata | undefined> {
     source = sourceSchema.parse(source);
     if (source.sessionId !== this.options.session.id) return undefined;

@@ -111,11 +111,11 @@ export class MemorySimulationProvider {
       });
       content = '';
     } else if (
-      lastUser.includes('REPORT:') && !used.has('history_find') &&
-      !request.messages.some(item => item.role === 'protocol') && available('history_find')
+      lastUser.includes('REPORT:') && !used.has('history_search') &&
+      !request.messages.some(item => item.role === 'protocol') && available('history_search')
     ) {
-      toolCalls = call('history_find', {
-        query: 'STATE[', filter: { role: 'user' }, limit: 50, maxBytes: 32000
+      toolCalls = call('history_search', {
+        query: 'STATE[', role: 'user', limit: 50, maxBytes: 32000
       });
       content = '';
     } else if (lastUser.includes('REPORT:')) {
@@ -148,7 +148,7 @@ function requestTexts(request) {
   // This fixture is a plumbing oracle: only user records and scoped
   // history search results are authoritative inputs. It does not measure injection resistance.
   const historyCalls = new Set(request.messages.flatMap(item =>
-    (item.toolCalls ?? []).filter(call => call.name === 'history_find').map(call => call.id)));
+    (item.toolCalls ?? []).filter(call => call.name === 'history_search').map(call => call.id)));
   return request.messages.flatMap(item =>
     item.role === 'user' || (item.role === 'tool' && historyCalls.has(item.toolCallId))
         ? strings(item.content) : []);

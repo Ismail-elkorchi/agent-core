@@ -15,20 +15,20 @@ test('collaboration catalog loads only exact selected schemas and restores the s
   const original = source();
   const catalog = new ToolCatalog({ sources: [original], selectionStore: store });
   assert.deepEqual(await catalog.refresh(), []);
-  const discovery = await catalog.discover({ query: 'collaboration_start', limit: 1 });
+  const discovery = await catalog.discover({ query: 'delegate', limit: 1 });
   assert.equal(discovery.items.length, 1);
   assert.equal(discovery.items[0].loaded, false);
   assert.equal('jsonSchema' in discovery.items[0], false);
   assert.match(discovery.items[0].description, /review/);
   for (const query of ['delegate', 'review', 'investigation'])
-    assert((await catalog.discover({ query })).items.some(item => item.name === 'collaboration_start'));
+    assert((await catalog.discover({ query })).items.some(item => item.name === 'delegate'));
   const reference = discovery.items[0].reference;
   await catalog.select([reference], { expectedOwnerId: (await store.read()).ownerId,
     expectedSelectionRevision: discovery.selectionRevision, operationId: 'select-start' });
-  assert.deepEqual(catalog.current().map(tool => tool.name), ['collaboration_start']);
+  assert.deepEqual(catalog.current().map(tool => tool.name), ['delegate']);
   assert.ok(catalog.current()[0].jsonSchema.properties.sources, 'Selected source input retains the complete exact-sharing schema');
   const restored = new ToolCatalog({ sources: [source()], selectionStore: store });
-  assert.deepEqual((await restored.refresh()).map(tool => tool.name), ['collaboration_start']);
+  assert.deepEqual((await restored.refresh()).map(tool => tool.name), ['delegate']);
   const changed = source({ toolNames: [] });
   assert.equal(changed.id, original.id);
   await assert.rejects(changed.load(reference), ToolInputError);

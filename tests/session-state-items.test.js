@@ -445,13 +445,13 @@ test('state cursors stay pinned to authorized ancestors and cannot exceed an ear
   await f.context.saveSessionState(f.batch('page-seed', [{ kind: 'create', text: 'match one' }, { kind: 'create', text: 'match two' }]));
   const cut = await f.history.capture();
   const page = await f.context.listSessionState({ limit: 1 });
-  const toolPage = await invokeToolCall(jsonToolCall('context_state_list', { limit: 1 }, 'page-one'), f.context.toolDefinitions(),
+  const toolPage = await invokeToolCall(jsonToolCall('recall', { limit: 1 }, 'page-one'), f.context.toolDefinitions(),
     { policy: { allowedRisks: ['read'] } });
   assert.equal(toolPage.kind, 'result');
   const search = await f.context.searchSessionState({ query: 'match', limit: 1 });
   const later = await f.context.saveSessionState(f.batch('later-value', [{ kind: 'create', text: 'match later' }]));
   assert.equal((await f.context.listSessionState({ cursor: page.cursor, limit: 1 })).items.length, 1);
-  const continued = await invokeToolCall(jsonToolCall('context_state_list', { cursor: toolPage.output.cursor, limit: 1 }, 'page-two'),
+  const continued = await invokeToolCall(jsonToolCall('recall', { cursor: toolPage.output.cursor, limit: 1 }, 'page-two'),
     f.context.toolDefinitions(), { policy: { allowedRisks: ['read'] } });
   assert.equal(continued.kind, 'result');
   assert.equal(continued.output.items.length, 1);
@@ -496,9 +496,8 @@ test('state retrieval schemas and repository share defaults and advertised bound
   assert.deepEqual(service.items, direct.items.slice(0, service.items.length), 'Authority-qualified envelope can fit fewer items within the same complete budget');
   assert.equal(service.revocationRevision, 0);
   assert.ok(Buffer.byteLength(JSON.stringify(service)) <= 32768);
-  for (const name of ['context_state_list', 'context_state_search']) {
-    const tool = f.context.toolDefinitions().find(item => item.name === name);
-    const required = name.endsWith('search') ? { query: 'literal' } : {};
+  for (const required of [{}, { query: 'literal' }]) {
+    const tool = f.context.toolDefinitions().find(item => item.name === 'recall');
     for (const maxBytes of [1, 511, 1048577]) assert.equal(tool.decodeInput({ kind: 'json', value: { ...required, maxBytes } }).ok, false);
     for (const maxBytes of [512, 65536, 1048576]) assert.equal(tool.decodeInput({ kind: 'json', value: { ...required, maxBytes } }).ok, true);
     assert.equal(tool.decodeInput({ kind: 'json', value: { ...required, cursor: 'x'.repeat(16385) } }).ok, false);
@@ -676,4 +675,23 @@ test('state read maxBytes is an operation budget for the exact complete JSON res
   assert.ok(envelopeBytes > 4096);
   assert.deepEqual(await f.context.readSessionState(full, undefined, envelopeBytes), fullResult,
     'delivery allowance can exceed the independent source-byte allowance to fit metadata');
+});
+
+test('session memory saves separately and rejects stale removal', async () => {
+  const f = await fixture();
+  const capturedHistoryCut = await f.history.capture();
+  f.context.bindRuntime({ origin: async () => ({ inference: f.batch('origin', []).inference, capturedHistoryCut }),
+    schedule: async () => { throw new Error('Memory must not schedule a view.'); } });
+  const tools = f.context.toolDefinitions();
+  let callIndex = 0;
+  const call = (name, input) => invokeToolCall(jsonToolCall(name, input, name), tools, {
+    policy: { allowedRisks: ['read', 'write'] },
+    invocation: { runId: 'run', turnId: 'turn', requestAttempt: 1, toolBatchId: 'memory', callIndex: callIndex++, toolAttempt: 1 }
+  });
+  assert.equal((await call('remember', { content: 'Check settings.' })).kind, 'result');
+  const [note] = (await call('recall', {})).output.items;
+  const { itemId, revisionId } = note;
+  assert.equal((await call('forget', { itemId, revisionId: 'stale' })).kind, 'failure');
+  assert.equal((await call('forget', { itemId, revisionId })).kind, 'result');
+  assert.deepEqual((await call('recall', {})).output.items, []);
 });

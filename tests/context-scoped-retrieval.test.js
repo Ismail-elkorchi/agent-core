@@ -170,12 +170,12 @@ test('one state tool family routes explicit shared owners through canonical mate
   const tools = f.context.toolDefinitions();
   assert.ok(!tools.some(tool => /context_material_(list|read|search)$/.test(tool.name)));
   const call = (name, args) => invokeToolCall(jsonToolCall(name, args, name), tools, { policy: { allowedRisks: ['read'] } });
-  const listed = await call('context_state_list', { owner: f.owner });
+  const listed = await call('recall', { owner: f.owner });
   assert.equal(listed.kind, 'result');
   assert.deepEqual(listed.output.items[0].owner, f.owner);
   const read = await call('context_state_read', { ...ref, owner: f.owner });
   assert.equal(read.kind, 'result'); assert.equal(read.output.text, 'shared searchable material');
-  const found = await call('context_state_search', { owner: f.owner, query: 'searchable' });
+  const found = await call('recall', { owner: f.owner, query: 'searchable' });
   assert.equal(found.kind, 'result'); assert.deepEqual(found.output.matches[0].owner, f.owner);
 });
 

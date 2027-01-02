@@ -84,6 +84,7 @@ export function resolveOutputReservation(configured: number, policy: OutputReser
   return reservation;
 }
 
+export const COMPACT_TOOL_ID = 'agent-core.context-compact.v1';
 export type ContextControlRole = 'read' | 'activation' | 'catalog';
 const controlGrants = new WeakMap<ToolDefinition, ContextControlRole>();
 /** Explicit host grant bound to this exact compiled definition, never its self-declared name or ID. */
@@ -121,8 +122,11 @@ export async function assembleContextControlRequest(
   if (Buffer.byteLength(input.task) > policy.taskBytes)
     throw new RangeError('Context-management metadata exceeds its bounded request presentation.');
   const outputReservation = Math.min(policy.outputTokens, input.maxOutputTokens);
+  const task = parseJsonObject(JSON.parse(input.task));
   const content = JSON.stringify({
-    ...parseJsonObject(JSON.parse(input.task)), checkpointInstruction: contextRecoveryInstruction(policy)
+    ...task, checkpointInstruction: typeof task.handoffTool === 'string'
+      ? `Prepare a fresh context for the same ongoing work. Call only ${task.handoffTool} now. Write concise Markdown continuation notes preserving goals, corrections, constraints, decisions, progress, open questions and next steps. Include relevant source references. Shorten on retry. Do no domain work.`
+      : contextRecoveryInstruction(policy)
   });
   if (Buffer.byteLength(content) > policy.taskBytes)
     throw new RangeError('Context-management metadata and instructions exceed the configured task presentation bound.');

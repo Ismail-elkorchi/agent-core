@@ -106,6 +106,10 @@ for (const kind of ['memory', 'jsonl']) {
       history.validateCut({ ...ancestor, ledgerHeads: later.ledgerHeads }),
       /exceeds the inherited fork boundary/
     );
+    const before = (await history.search({ query: 'Before the fork', cut: child })).items[0].source;
+    const ref = event => `e:${event.sequence}:${event.runId}`;
+    assert.deepEqual(await history.resolveRef(ref(before.event), child), before);
+    await assert.rejects(history.resolveRef(ref(later.ledgerHeads[0]), child), /unavailable/);
     const old = await history.page({ cut: ancestor });
     assert.deepEqual(old.entries.filter((entry) => entry.type === 'assistant')
       .map((entry) => entry.content), ['Before the fork']);
@@ -134,7 +138,7 @@ for (const kind of ['memory', 'jsonl']) {
       });
       assert(page.items.length > 0);
       assert(page.bytes <= 2200);
-      const search = createHistoryTools({ history }).find((tool) => tool.name === 'history_find');
+      const search = createHistoryTools({ history }).find((tool) => tool.name === 'history_search');
       const content = await search.buildModelContent({ observation: { kind: 'result', output: page } });
       assert.equal(page.bytes, Buffer.byteLength(serializeToolModelContent(content)));
       for (const item of page.items) {

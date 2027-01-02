@@ -2,7 +2,7 @@ import {
   ToolCatalog, createToolCatalogSource, type CompiledToolDefinition,
   type ToolCatalogSelectionStore, type ToolCatalogSource
 } from '@agent-core/tools';
-import { createCollaborationToolSource } from '../collaboration/tools.js';
+import { createCollaborationToolSource, isCollaborationTool } from '../collaboration/tools.js';
 
 /** Partition an already authorized inventory. The application chooses which ordinary tools to defer. */
 export function composeSessionToolCatalog(options: {
@@ -16,7 +16,7 @@ export function composeSessionToolCatalog(options: {
   const deferred: CompiledToolDefinition[] = [];
   const collaboration: CompiledToolDefinition[] = [];
   for (const tool of options.tools) {
-    if (tool.name.startsWith('collaboration_') && tool.name !== 'collaboration_inspect') collaboration.push(tool);
+    if (isCollaborationTool(tool) && tool.name !== 'collaboration_inspect') collaboration.push(tool);
     else if (options.optional.has(tool)) deferred.push(tool);
     else eager.push(tool);
   }

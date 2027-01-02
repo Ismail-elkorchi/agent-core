@@ -18,13 +18,25 @@ authorization and an artifact authority. Skill selection requires a skill catalo
 
 ## Original history and selected attention
 
-The model uses `history_find` with a literal `query` to search, or without a
+For ordinary renewal, expose `context_compact({summary})` and keep
+`context_transition` available through the catalog. The recovery request asks
+for one bounded handoff when compact is the sole activation tool. A new handoff
+replaces the prior notes. It is fallible model text, admitted with the successor
+and stored in the window selection. Protected input and selected evidence keep
+their existing guarantees. The original history stays available.
+
+Use `remember({content})` to store a session note and `recall({query?})` to
+find its current revision. `forget({itemId, revisionId})` removes that revision
+from stored heads only if still current. Neither mutation changes active context.
+Shared writes remain explicit transactions through `context_transition`.
+
+The model uses `history_search` with a literal `query` to search, or without a
 query for newest-first retrieval. With neither query nor filter, it returns
-recent user contributions. Repeat the same query and filter with the returned
+recent user contributions. Repeat the same query, `role` and `toolName` with the returned
 cursor for the next page. The model controls `limit` and `maxBytes`. The reader
 owns index and scan budgets. Partial coverage cannot establish absence.
 
-Pass an exact source from a result to `history_read` with optional UTF-8 byte
+Pass the returned `ref` from a result to `history_read` with optional UTF-8 byte
 offset, output budget and neighbor count. The runtime captures the branch cut
 during planning. Host callers can still specify explicit history cuts and scan
 budgets through the reader API.
@@ -119,7 +131,7 @@ truncated. `context_state_read` optionally accepts `maxBytes` for the complete J
 result, including text, identity and citations, up to 1 MiB. This delivery budget
 is independent of the configured source-byte read allowance; insufficient output
 space refuses with the measured size and never shortens the exact selection. Omission preserves the normal read API.
-`context_state_list` defaults to current stored heads; `view: "selected"`
+`recall` defaults to current stored heads; `view: "selected"`
 lists the exact active references. Stored metadata includes an optional leading-text
 preview of at most 160 UTF-8 bytes, derived during saving; listing never loads bodies.
 Both expose bounded, cut-pinned pages. Tool and host page contracts use the same
@@ -127,7 +139,7 @@ Both expose bounded, cut-pinned pages. Tool and host page contracts use the same
 serialized result, including its continuation cursor, must fit; pages shrink when
 possible and otherwise refuse with a measured retry size rather than returning an
 empty page at the same cursor.
-`context_state_search` performs literal search with separate scan and output
+`recall` performs literal search with separate scan and output
 bounds. It returns the first occurrence per item: `range` selects the exact match,
 and `excerptRange` selects the returned excerpt, both as UTF-8 `{ offset, bytes }`.
 A bounded, disposable index reuses history's substring candidate machinery to skip
@@ -181,7 +193,7 @@ authority: their opaque effective revisions deliberately change when reconstruct
 A durable host grant provider must preserve its own revisions and revocation fences.
 
 `context_material_scopes` discovers granted scopes. The canonical
-`context_state_list`, `context_state_search` and `context_state_read` operations
+`recall` and `context_state_read` operations
 accept an explicit owner; omission selects the current session at the tool boundary.
 An exact reference includes `owner`, `itemId`, `revisionId`, and an optional UTF-8
 range. Discovery cannot disclose another scope's identifiers, previews or counts.

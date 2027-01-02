@@ -17,7 +17,7 @@ const call = (name, value = {}) => ({ ...response(''), terminationReason: 'tool_
   toolCalls: [{ id: `call-${crypto.randomUUID()}`, type: 'function', name, input: { kind: 'json', value } }] });
 const select = () => call('context_transition', { reason: 'Release old optional material; preserve active task.', retain: [] });
 
-async function fixture({ accounting = 'counted', allowedRisks = ['read', 'write'], budget, sourceBytes = 24000, sourceBound = 100000, targetCapacity = 19400,
+async function fixture({ compactOnly = false, accounting = 'counted', allowedRisks = ['read', 'write'], budget, sourceBytes = 24000, sourceBound = 100000, targetCapacity = 19400,
   events = new InMemoryEventRepository(agentEventCodec), toolOutput = () => 'written' } = {}) {
   const sessions = new InMemorySessionRepository();
   const descriptor = await sessions.create({ binding: { schemaId: 'recovery-tests', schemaVersion: 1, subject: {} } });
@@ -55,7 +55,7 @@ async function fixture({ accounting = 'counted', allowedRisks = ['read', 'write'
       policy: { maxSourceBytes, historyRead: { history, isAvailable: () => true } } });
     return { provider, model: 'fixture', context, contextRenewal: { automatic: true },
       repositories: { events, artifacts, session: { repository: sessions, descriptor } },
-      tools: [domain, ...context.toolDefinitions({ reservation }), ...createHistoryTools({ history })],
+      tools: [domain, ...context.toolDefinitions({ reservation }).filter(tool => !compactOnly || tool.name === 'context_compact'), ...createHistoryTools({ history })],
       toolPolicy: { allowedRisks }, toolBoundary: { authorizationPolicyId: 'recovery-test', executionTargetId: 'recovery-test' },
       maxOutputTokens: 512,
       inferenceService: new InferenceService({ provider, artifacts, repository: inferenceRepository, ...(budget ? { budget } : {}) }) };
@@ -231,7 +231,7 @@ test('bounded history-read results remain available to the next recovery decisio
     const task = JSON.parse(request.messages.findLast(item => item.role === 'user').content);
     if (++turns === 1) {
       const source = task.inventory.items.find(item => item.type === 'input').source;
-      return call('history_read', { source, maxBytes: 2048 });
+      return call('history_read', { ref: source.entryId, maxBytes: 2048 });
     }
     assert.ok(task.recentRecoveryResults.some(item => item.tool === 'history_read' && item.content.includes('Old optional evidence')));
     assert.ok(task.recentRecoveryResults.every(item => Buffer.byteLength(item.content) <= 8192));
@@ -497,7 +497,7 @@ test('recovery sees the current request independently of a twelve-item inventory
   assert.equal(presented.inventory.coverage, 'partial');
   assert.ok(presented.inventory.cursor);
   assert.equal(presented.sessionState.authority, 'fallible_model_interpretation');
-  assert.ok(presented.toolNames.includes('history_find'));
+  assert.ok(presented.toolNames.includes('history_search'));
 
   assert.equal(f.effects(), 0);
 });
@@ -921,7 +921,7 @@ for (const granted of [false, true]) {
 
 test('host request limit remains durable across restart', async () => {
   const f = await fixture();
-  f.recover(() => call('history_find', { maxBytes: 4096 }));
+  f.recover(() => call('history_search', { maxBytes: 4096 }));
   const options = { ...f.options(), contextControlPolicy: { requestsPerBoundary: 1 } };
   const first = await new AgentRuntime(options).run({ runId: 'one-control-request', task: 'Preserve work.' }).result;
   assert.equal(first.terminal, undefined);
@@ -1041,4 +1041,16 @@ test('an oversized image becomes an artifact reference without repeating the too
   assert.equal(delivered.images, undefined);
   assert.match(delivered.content, /Image delivery failed/);
   assert.ok(delivered.content.includes(artifact.artifactId));
+});
+
+test('compact checkpoint keeps the active request and one handoff without saving memory', async () => {
+  const f = await fixture({ compactOnly: true });
+  f.recover(() => call('context_compact', { summary: 'Check the pending change.' }));
+  const result = await new AgentRuntime(f.options()).run({ runId: 'compact', task: 'Preserve this request.' }).result;
+  assert.equal(result.terminal?.executionStatus, 'completed');
+  const messages = JSON.stringify(f.requests.at(-1).messages);
+  assert.match(messages, /Preserve this request/);
+  assert.equal(messages.split('Check the pending change.').length, 2);
+  assert.doesNotMatch(messages, /Old optional evidence/);
+  assert.deepEqual((await f.options().context.listSessionState()).items, []);
 });

@@ -1,7 +1,7 @@
 import { MaterialAccessError, materialOwnerSchema, qualifiedMaterialRefSchema } from '../material/contracts.js';
 import { skillReferenceSchema, skillSelectionReferencesSchema, skillDiscoveryRequestSchema, skillScopeDiscoveryRequestSchema, skillResourceReadRequestSchema, skillLoadRequestSchema } from '@agent-core/skills';
 import { contextOperationalInspectionPageSchema } from '../session/operational.js';
-import { grantContextControlTool, type OutputReservationPolicy } from './recovery.js';
+import { COMPACT_TOOL_ID, grantContextControlTool, type OutputReservationPolicy } from './recovery.js';
 import { ContextInspectionSizeError, MAX_MANIFEST_BYTES, contextInspectionStartCursor, contextInspectionCursor, contextInspectionSchema } from './inspection.js';
 import { parseJsonObject, parseJsonValue, type JsonObject, type JsonValue } from '@agent-core/json';
 import {
@@ -13,15 +13,16 @@ import {
   defineTool,
   type ToolCanonicalizationContext,
   type ToolExecutionContext,
+  type ToolObservation,
   type ToolObservationInput,
   type CompiledToolDefinition
 } from '@agent-core/tools';
 import * as z from 'zod';
 import { historyCutSchema, sourceSchema, sourceExcerptSchema } from '../history/schema.js';
 import { scopedTool, scopePath, invocationIdentity } from '../history/tool-support.js';
-import { contextArtifactRangeSchema, contextTransitionRequestSchema } from './schema.js';
+import { handoffSchema, contextArtifactRangeSchema, contextTransitionRequestSchema } from './schema.js';
 import { hashJson, type ArtifactRepository, PersistenceConflictError } from '@agent-core/persistence';
-import { sessionStatePageSchema, sessionStateReadSchema, sessionStateSearchSchema, sessionStateOperationSchema, stateOperationInput, sessionStateItemRefSchema, plannedSessionStateRefs } from '../session/session-state.js';
+import { sessionStateItemContentSchema, sessionStatePageSchema, sessionStateReadSchema, sessionStateSearchSchema, sessionStateOperationSchema, stateOperationInput, sessionStateItemRefSchema, plannedSessionStateRefs } from '../session/session-state.js';
 import type { HistorySourceExcerpt } from '../history/contracts.js';
 import type { ContextService } from './service.js';
 const jsonOutputSchema: z.ZodType<JsonValue> = z.json();
@@ -35,6 +36,7 @@ export function contextToolDefinitions(options: {
   readonly prefix?: string;
 }): readonly CompiledToolDefinition[] {
   const prefix = options.prefix ?? 'context';
+  const memoryName = (name: string) => options.prefix ? `${prefix}_${name}` : name;
   const { shared, reservation } = options;
   const adjustable = reservation && reservation.minimum < reservation.maximum;
   const ownerField = shared ? { owner: materialOwnerSchema.optional() } : {};
@@ -64,7 +66,7 @@ export function contextToolDefinitions(options: {
     ...(!options.context.skills && { skills: true }),
     ...(!adjustable && { outputReservation: true })
   }), shared ? saveSchema : saveSchema.omit({ owner: true })]);
-  const canonicalize = async (value: z.output<typeof allUpdates> | z.output<typeof saveSchema>, planning: ToolCanonicalizationContext) => {
+  const canonicalize = async (value: z.output<typeof allUpdates> | z.output<typeof saveSchema>, planning: ToolCanonicalizationContext, toolName = `${prefix}_transition`) => {
     if (!planning.invocation) throw new Error('Context operation requires an invocation.');
     const origin = await options.context.sessionStateOrigin(planning.invocation);
     const cut = await options.context.history.capture();
@@ -84,7 +86,7 @@ export function contextToolDefinitions(options: {
     });
     if ('saveOnly' in value) {
       const batch = makeBatch(value.operations);
-      return { mode: 'save' as const, batch, scope: batch.owner.kind === 'scope'
+      return { mode: 'save' as const, toolName, batch, scope: batch.owner.kind === 'scope'
         ? materialScope(batch.owner) : scopePath('session_state', origin.sessionId, origin.branchId) };
     }
     const { reason, operations, artifacts, renewal, outputReservation, ...sources } = value;
@@ -109,7 +111,7 @@ export function contextToolDefinitions(options: {
           scope: { resources: [value.scope], coverage: 'complete' },
           summary: 'Narrative changes durably saved; the active view is unchanged.', output: parseJsonValue(receipt) };
       } catch (error) {
-        return stateToolRejection(error, `${prefix}_transition`);
+        return stateToolRejection(error, value.toolName);
       }
     }
     const current = await options.context.history.capture();
@@ -148,16 +150,12 @@ export function contextToolDefinitions(options: {
       summary: 'View activation scheduled; the exact successor must pass admission before publication.',
       output: { status: 'scheduled', ...result } };
   };
-  const viewTool = defineTool({
-    name: `${prefix}_transition`,
-    implementationId: 'agent-core.context-transition.v3',
-    description: `Change context with reason. retain replaces optional original sources. Use add/release for whole exchanges. Do not combine retain with release or recentFrom. Active accepted inputs remain protected. Use artifactId for public artifacts. Operations save and activate revisions together. To save without changing context, send only saveOnly:true and operations${shared ? ' (optional owner)' : ''}. renewal starts fresh. ${adjustable ? 'outputReservation sets the output allowance. ' : ''}User corrections override saved notes. Check originals for evidence. Past work does not authorize new actions.`,
-    schema: updateSchema,
+  type Plan = Awaited<ReturnType<typeof canonicalize>>;
+  const mutation = {
     outputSchema: jsonOutputSchema,
     effectEnvelope: { accesses: [{ mode: 'read', scope: 'session_state' }, { mode: 'read', scope: 'materials' }, { mode: 'read', scope: 'skills' }, { mode: 'read', scope: 'artifacts' }, { mode: 'write', scope: 'context' }, { mode: 'write', scope: 'session_state' }, { mode: 'write', scope: 'materials' }],
-      lockScopes: ['context', 'session_state', 'materials'] },
-    canonicalizeInput: canonicalize,
-    deriveEffects(value) {
+      lockScopes: ['context', 'session_state', 'materials'] } as const,
+    deriveEffects(value: Plan) {
       if (value.mode === 'save') {
         const { scope, batch } = value;
         return { accesses: [{ mode: 'write' as const, scope }, ...(batch.operations.some(operation => operation.kind === 'edit') ? [{ mode: 'read' as const, scope }] : [])],
@@ -179,7 +177,45 @@ export function contextToolDefinitions(options: {
           reconcilerId: 'agent-core.context-transition.v3', authority: contextScope } };
     },
     invoke: observe,
-    async recover(value, _effect, execution) { return { status: 'settled', observation: await observe(value, execution) }; }
+    async recover(value: Plan, _effect: unknown, execution: ToolExecutionContext) { return { status: 'settled' as const, observation: await observe(value, execution) }; }
+  };
+  const viewTool = defineTool({
+    name: `${prefix}_transition`,
+    implementationId: 'agent-core.context-transition.v3',
+    description: `Change context with reason. retain replaces optional original sources. Use add/release for whole exchanges. Do not combine retain with release or recentFrom. Active accepted inputs remain protected. Use artifactId for public artifacts. Operations save and activate revisions together. To save without changing context, send only saveOnly:true and operations${shared ? ' (optional owner)' : ''}. renewal starts fresh. ${adjustable ? 'outputReservation sets the output allowance. ' : ''}User corrections override saved notes. Check originals for evidence. Past work does not authorize new actions.`,
+    schema: updateSchema,
+    ...mutation, canonicalizeInput: canonicalize
+  });
+  const compact = defineTool({
+    ...mutation, name: `${prefix}_compact`, implementationId: COMPACT_TOOL_ID,
+    description: 'Start a fresh context. Replace previous notes with a concise summary of the goal, constraints, decisions, progress, uncertainties and next steps. Active user inputs stay protected.',
+    schema: z.strictObject({ summary: handoffSchema }),
+    async canonicalizeInput({ summary }, planning) {
+      const plan = await canonicalize({ reason: 'Continue from handoff', renewal: true, retain: [] }, planning);
+      if (plan.mode !== 'activate') throw new Error('Expected a context activation.');
+      return { ...plan, selection: { ...plan.selection, handoff: summary } };
+    }
+  });
+  const memoryMutation = {
+    ...mutation,
+    effectEnvelope: { accesses: [{ mode: 'write', scope: 'session_state' }], lockScopes: ['session_state'] } as const,
+    buildModelContent({ observation }: { observation: ToolObservation }) {
+      if (observation.kind !== 'result') return defaultToolModelContent(observation);
+      return [{ type: 'text' as const, text: observation.summary }];
+    }
+  };
+  const remember = defineTool({
+    ...memoryMutation, name: memoryName('remember'), implementationId: 'agent-core.remember.v1',
+    description: 'Save a note in this session without changing active context. Retrieve it with recall.',
+    schema: z.strictObject({ content: sessionStateItemContentSchema.unwrap().shape.text }),
+    canonicalizeInput: ({ content }, planning) => canonicalize({ saveOnly: true, operations: [{ kind: 'create', text: content }] }, planning, memoryName('remember'))
+  });
+  const forget = defineTool({
+    ...memoryMutation, name: memoryName('forget'), implementationId: 'agent-core.forget.v1',
+    description: 'Remove a stored session note using its current revision from recall. History and active context are unchanged.',
+    schema: sessionStateItemRefSchema.unwrap().omit({ range: true }),
+    canonicalizeInput: ({ itemId, revisionId }, planning) => canonicalize({ saveOnly: true,
+      operations: [{ kind: 'remove', itemId, expectedRevisionId: revisionId }] }, planning, memoryName('forget'))
   });
   const materialScope = (owner: z.output<typeof materialOwnerSchema>) => `materials/${encodeURIComponent(JSON.stringify(owner))}`;
   const materials = options.context.materials, skills = options.context.skills;
@@ -316,29 +352,33 @@ export function contextToolDefinitions(options: {
       }
     }),
     scopedTool({
-      name: `${prefix}_state_list`, description: 'List narrative revisions with previews. view=selected lists active session revisions. Default scope is the current session.',
-      schema: sessionStatePageSchema.extend({ ...ownerField, view: z.enum(['stored', 'selected']).default('stored') }),
+      name: memoryName('recall'), description: `List session notes or search stored notes by literal query. Continue with cursor. Use ${prefix}_state_read for exact text. Selected view lists active session notes.`,
+      schema: sessionStatePageSchema.extend({ ...ownerField, query: sessionStateSearchSchema.shape.query.optional(),
+        view: z.enum(['stored', 'selected']).default('stored') }),
       mode: 'read', root: ['session_state', 'materials'],
+      buildModelContent({ observation }) {
+        if (observation.kind !== 'result') return defaultToolModelContent(observation);
+        const { coverage, cursor, matches, items } = parseJsonObject(observation.output);
+        const notes = Array.isArray(items) ? items.map((item: JsonValue) => {
+          const { itemId, revisionId, preview, owner, subject, contentBytes } = parseJsonObject(item);
+          return { itemId, revisionId, preview, owner, subject, contentBytes };
+        }) : undefined;
+        return [{ type: 'text', text: JSON.stringify({ coverage, cursor, matches, items: notes }) }];
+      },
       canonicalize: canonicalizeStateRead,
       async invoke(value) {
         const owner = materialOwnerSchema.parse(value.owner), cut = historyCutSchema.parse(value.cut);
+        if (value.query !== undefined) {
+          if (value.view === 'selected') throw new ToolInputError('Search stored notes or omit query to list selected notes.');
+          const query = sessionStateSearchSchema.parse({ query: value.query, cursor: value.cursor, limit: value.limit, maxBytes: value.maxBytes });
+          return owner.kind === 'scope' ? options.context.searchMaterials(owner, query) : options.context.searchSessionState({ ...query, cut });
+        }
         const page = sessionStatePageSchema.parse({ cursor: value.cursor, limit: value.limit, maxBytes: value.maxBytes });
         if (owner.kind === 'scope') {
           if (value.view === 'selected') throw new ToolInputError('Use context_inspect for selected shared material; view=selected is a session-local inventory.');
           return options.context.listMaterials(owner, page);
         }
         return value.view === 'selected' ? options.context.listSelectedSessionState(page, cut) : options.context.listSessionState(page, cut);
-      }
-    }),
-    scopedTool({
-      name: `${prefix}_state_search`, description: 'Find literal text in stored narratives (current session by default). Returns exact revisions and UTF-8 ranges. Continue partial results with cursor.',
-      schema: sessionStateSearchSchema.omit({ maxScannedBytes: true }).extend(ownerField),
-      mode: 'read', root: ['session_state', 'materials'],
-      canonicalize: canonicalizeStateRead,
-      async invoke(value) {
-        const owner = materialOwnerSchema.parse(value.owner);
-        const query = sessionStateSearchSchema.parse({ query: value.query, cursor: value.cursor, limit: value.limit, maxBytes: value.maxBytes });
-        return owner.kind === 'scope' ? options.context.searchMaterials(owner, query) : options.context.searchSessionState({ ...query, cut: historyCutSchema.parse(value.cut) });
       }
     }),
     scopedTool({
@@ -357,8 +397,9 @@ export function contextToolDefinitions(options: {
     }),
   ];
   return Object.freeze([
+    remember, forget,
     ...readTools.map(tool => grantContextControlTool(tool, 'read')),
-    grantContextControlTool(viewTool, 'activation')
+    grantContextControlTool(compact, 'activation'), grantContextControlTool(viewTool, 'activation')
   ]);
 }
 

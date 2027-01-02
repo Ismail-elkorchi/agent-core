@@ -9,6 +9,7 @@ export type ContextArtifactSelection =
       readonly range?: { readonly offset: number; readonly bytes: number } | undefined };
 
 export interface ContextSourceSelection {
+  readonly handoff?: string | undefined;
   readonly materials?: readonly QualifiedMaterialRef[] | undefined;
   readonly skills?: readonly SkillReference[] | undefined;
   readonly sessionState?: readonly SessionStateItemRef[] | undefined;

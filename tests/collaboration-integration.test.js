@@ -381,11 +381,11 @@ test('parent collaboration wait through ordinary tools does not hold shared work
     actorSessionId: 'supervisor-session', capabilities: { toolNames: [] }, profiles: [] });
   const host = { ...base, async wait(input, signal) { waiting.resolve(); return base.wait(input, signal); } };
   const parentFixture = collaborationProvider([{
-    content: '', terminationReason: 'tool_calls', toolCalls: [{ id: 'wait', type: 'function', name: 'collaboration_wait',
-      input: { kind: 'json', value: { participantIds: ['participant'], timeoutMs: 3000 } } }]
+    content: '', terminationReason: 'tool_calls', toolCalls: [{ id: 'wait', type: 'function', name: 'wait_for_agents',
+      input: { kind: 'json', value: { agents: ['participant'], timeoutMs: 3000 } } }]
   }, {}]);
   const runtime = new AgentRuntime({ provider: parentFixture.provider, model: parentFixture.profile.id, maxOutputTokens: 64,
-    tools: createCollaborationTools(host).filter(tool => tool.name === 'collaboration_wait'),
+    tools: createCollaborationTools(host).filter(tool => tool.name === 'wait_for_agents'),
     toolResourceLeases: harness.leases, toolBoundary,
     repositories: { events: new InMemoryEventRepository(agentEventCodec), artifacts: harness.artifacts } });
   t.after(() => runtime.close());
@@ -399,6 +399,7 @@ test('parent collaboration wait through ordinary tools does not hold shared work
   const result = await completion;
   assert.equal(result.terminal?.executionStatus, 'completed', JSON.stringify(result));
   assert.equal(parentFixture.requests.length, 2);
+  assert.match(JSON.stringify(parentFixture.requests[1].messages), /executionStatus/);
   assert.equal(harness.leases.activeCount(), 0);
 });
 
@@ -753,7 +754,7 @@ for (const committed of [false, true]) {
       actorSessionId: 'supervisor-session', capabilities: { toolNames: [] },
       profiles: [{ id: 'reader', capabilityRevision: 'reader-1', capabilities: { toolNames: [] } }] });
     const parentFixture = collaborationProvider([{ content: '', terminationReason: 'tool_calls', toolCalls: [{
-      id: 'start-child', type: 'function', name: 'collaboration_start', input: { kind: 'json', value: { task: 'Read one source.' } }
+      id: 'start-child', type: 'function', name: 'delegate', input: { kind: 'json', value: { task: 'Read one source.' } }
     }] }, ...(committed ? [{}] : [])]);
     const events = new InMemoryEventRepository(agentEventCodec);
     const append = events.append.bind(events);
@@ -772,7 +773,7 @@ for (const committed of [false, true]) {
       repository: new InMemoryInferenceRepository(), artifacts: harness.artifacts });
     const create = host => new AgentRuntime({ provider: parentFixture.provider, model: parentFixture.profile.id,
       maxOutputTokens: 64, inferenceService: inference, toolBoundary,
-      tools: createCollaborationTools(host).filter(tool => tool.name === 'collaboration_start'),
+      tools: createCollaborationTools(host).filter(tool => tool.name === 'delegate'),
       toolPolicy: { allowedRisks: ['read', 'write'] }, toolAuthorizer: async () => ({ decision: 'allow' }),
       repositories: { artifacts: harness.artifacts, events } });
     const first = create(interruptedHost);
@@ -877,7 +878,7 @@ test('collaboration rebinding validates recorded request identity and retains ep
   const host = { groupId: 'canonical-group', actorId: 'supervisor', actions: ['start'],
     capture: async () => ({ epoch: 0 }), start: async () => assert.fail('Planning cannot start a participant.') };
   const tools = createCollaborationTools(host);
-  const call = createToolCall({ name: 'collaboration_start', input: { kind: 'json', value: { task: 'Original task.' } } });
+  const call = createToolCall({ name: 'delegate', input: { kind: 'json', value: { task: 'Original task.' } } });
   const context = { policy: { allowedRisks: ['read', 'write'] }, boundary: toolBoundary,
     signal: new AbortController().signal,
     invocation: { runId: 'parent', turnId: 'turn', requestAttempt: 1, toolBatchId: 'batch', callIndex: 0, toolAttempt: 1 } };
@@ -975,7 +976,7 @@ test('host profile identifiers are discoverable in actual inspection output and 
   const observation = await observeCollaborationTool(host, 'collaboration_inspect', {}, harness.artifacts);
   assert.deepEqual(observation.output.profiles, [{ id: 'reader-profile', toolCount: 1 }, { id: 'reasoner-profile', toolCount: 0 }]);
   assert.equal(observation.output.participants.length, 0);
-  const start = createCollaborationTools(host).find(tool => tool.name === 'collaboration_start');
+  const start = createCollaborationTools(host).find(tool => tool.name === 'delegate');
   assert.match(start.description, /reader-profile/u);
   assert.match(start.description, /reasoner-profile/u);
   assert.equal(JSON.stringify(observation.output.profiles).includes('capabilityRevision'), false);

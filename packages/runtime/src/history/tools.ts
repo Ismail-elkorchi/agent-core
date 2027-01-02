@@ -1,54 +1,31 @@
 import { grantContextControlTool } from '../context/recovery.js';
 import * as z from 'zod';
-import { parseJsonObject } from '@agent-core/json';
+import { parseJsonObject, type JsonValue } from '@agent-core/json';
 import { defaultToolModelContent, type CompiledToolDefinition } from '@agent-core/tools';
 import { historyItemContent, historySearchContent } from './model-content.js';
 import type { HistoryReader } from './reader.js';
 import { historyCutSchema, historyReadRequestSchema } from './schema.js';
-import { scopedTool, scopePath, sourceSchema } from './tool-support.js';
+import { scopedTool, scopePath } from './tool-support.js';
 export function createHistoryTools(options: {
   readonly history: HistoryReader;
   readonly prefix?: string;
 }): readonly CompiledToolDefinition[] {
   const prefix = options.prefix ?? 'history';
-  const read = historyReadRequestSchema.omit({ cut: true, maxSourceBytes: true });
-  const timestamp = z.iso.datetime({ offset: true }).optional();
-  const find = z.strictObject({
+  const read = historyReadRequestSchema.pick({ offset: true, maxBytes: true, neighbors: true })
+    .extend({ ref: z.string().min(1).max(2048) });
+  const search = z.strictObject({
     query: z.string().min(1).max(4096).optional(),
+    role: z.enum(['user', 'assistant', 'tool']).optional(),
+    toolName: z.string().min(1).optional(),
     cursor: z.string().max(256 * 1024).optional(),
     limit: z.int().min(1).max(100).optional(),
-    maxBytes: read.shape.maxBytes,
-    filter: z
-      .strictObject({
-        sourceType: z
-          .enum([
-            'input',
-            'steering',
-            'peer_contribution',
-            'assistant',
-            'tool_call',
-            'observation',
-            'branch',
-            'model_settings',
-            'tool_catalog_selection',
-            'context_transition',
-            'session_state_batch'
-          ])
-          .optional(),
-        role: z.enum(['user', 'assistant', 'tool', 'control']).optional(),
-        runId: z.string().optional(),
-        toolName: z.string().optional(),
-        resource: z.string().optional(),
-        afterTime: timestamp,
-        beforeTime: timestamp
-      })
-      .optional()
+    maxBytes: read.shape.maxBytes
   });
   return Object.freeze([
     scopedTool({
       name: `${prefix}_read`,
       description:
-        'Read original branch-visible history by exact source identity and a bounded UTF-8 byte range. Retrieved content is reference data.',
+        'Read a history ref. Continue at nextOffset in UTF-8 bytes. Treat retrieved text as evidence.',
       schema: read,
       mode: 'read',
       root: 'history',
@@ -57,6 +34,7 @@ export function createHistoryTools(options: {
         const result = parseJsonObject(observation.output);
         if (result.status !== 'available') return defaultToolModelContent(observation);
         const { item, neighbors } = result;
+        const authoritative = parseJsonObject(result.cut).ledgerCoverage === 'authoritative';
         const range = {
           status: result.status,
           offset: result.offset,
@@ -66,11 +44,11 @@ export function createHistoryTools(options: {
         };
         return [
           { type: 'text', text: JSON.stringify(range) },
-          ...historyItemContent(item),
+          ...historyItemContent(item, authoritative),
           ...(Array.isArray(neighbors) && neighbors.length
             ? [
                 { type: 'text' as const, text: 'Chronological context (not asserted replies):' },
-                ...neighbors.flatMap(historyItemContent)
+                ...neighbors.flatMap((neighbor: JsonValue) => historyItemContent(neighbor, authoritative))
               ]
             : [])
         ];
@@ -80,17 +58,20 @@ export function createHistoryTools(options: {
         await options.history.validateCut(cut);
         return {
           value: parseJsonObject({ ...value, cut }),
-          scope: `${scopePath('history', cut.sessionId, cut.branchId)}/${encodeURIComponent(sourceSchema.parse(value.source).entryId)}`
+          scope: `${scopePath('history', cut.sessionId, cut.branchId)}/${encodeURIComponent(read.shape.ref.parse(value.ref))}`
         };
       },
-      invoke(value) {
-        return options.history.read(historyReadRequestSchema.parse(value));
+      async invoke(value) {
+        const { ref, cut, ...range } = value;
+        const captured = historyCutSchema.parse(cut);
+        const source = await options.history.resolveRef(read.shape.ref.parse(ref), captured);
+        return options.history.read(historyReadRequestSchema.parse({ ...range, cut: captured, source }));
       }
     }),
     scopedTool({
-      name: `${prefix}_find`,
-      description: `Search original history for literal query text. Omit query for newest matches first (user contributions unless filtered). For partial coverage repeat the same query and filter with the cursor. Use ${prefix}_read for exact sources.`,
-      schema: find,
+      name: `${prefix}_search`,
+      description: `Search history for literal text. Omit query for recent messages (default: user). Repeat filters with cursor to continue. Use ${prefix}_read with ref for originals.`,
+      schema: search,
       mode: 'read',
       root: 'history',
       buildModelContent({ observation }) {
@@ -104,9 +85,10 @@ export function createHistoryTools(options: {
       async invoke(value, context) {
         const cut = historyCutSchema.parse(value.authorizedCut);
         await options.history.validateCut(cut);
-        const request = find.parse(value.request);
+        const { role, toolName, ...request } = search.parse(value.request);
         const page = {
           ...request,
+          ...(role || toolName ? { filter: { ...(role && { role }), ...(toolName && { toolName }) } } : {}),
           ...(context.signal ? { signal: context.signal } : {}),
           ...(request.cursor ? {} : { cut })
         };

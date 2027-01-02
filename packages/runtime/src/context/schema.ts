@@ -18,7 +18,9 @@ export const contextArtifactSelectionSchema = z.discriminatedUnion('representati
   z.strictObject({ artifact: publicArtifact, representation: z.literal('reference') }).readonly(),
   z.strictObject({ artifact: publicArtifact, representation: z.literal('text'), range: contextArtifactRangeSchema.optional() }).readonly()
 ]);
+export const handoffSchema = z.string().trim().min(1).max(16384);
 const sourceSelectionShape = {
+  handoff: handoffSchema.optional(),
   materials: z.array(qualifiedMaterialRefSchema).max(256).readonly().optional(),
   skills: skillSelectionReferencesSchema.optional(),
   sessionState: z.array(sessionStateItemRefSchema).max(10000).readonly().optional(),
