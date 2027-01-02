@@ -43,6 +43,8 @@ test('artifact reads clamp ranges, preserve UTF-8 alignment and report original 
   assert.equal(result.observedFacts.items[0].resources[0].fullSha256, unicode.sha256);
   assert.match(result.observedFacts.items[0].summary, /4 bytes at 1-5/u);
   assert.equal(result.output.nextOffset, 5);
+  assert.deepEqual(tool.buildModelContent({ observation: result }).map(part => part.text),
+    ['Bytes [1, 5) of 6. Continue at offset 5.', '🙂']);
   assert.equal(result.output.coverage, 'partial');
   const eof = await read(repository, { artifactId: unicode.artifactId, offset: unicode.size });
   assert.equal(eof.output.returnedBytes, 0);
@@ -132,5 +134,5 @@ test('conversational runtime retrieves artifacts without local files or local co
   const result = await runtime.run({ task: 'Read the conversation source' }).result;
   assert.equal(result.state, 'ended');
   assert.equal(requests.length, 2);
-  assert.match(JSON.stringify(requests[1].messages), /conversation-only/u);
+  assert.equal(requests[1].messages.find(message => message.role === 'tool').content, 'conversation-only');
 });

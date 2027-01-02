@@ -99,7 +99,7 @@ requirements. Citations support retrieval without automatically retaining source
 
 `context_transition` with `saveOnly: true` saves an atomic batch of `create`,
 `replace`, UTF-8 range `edit`, or `remove` operations without compiling a request
-or changing its active view. Without `operations`, the same tool activates a view.
+or changing its active view. Omit `saveOnly` and supply `reason` to change the view.
 Replacements, edits, and removals require `itemId` and `expectedRevisionId`. A
 stale touched item rejects the whole batch; unrelated item updates do not conflict.
 Idempotency binds the exact batch. Removing a head does not erase historical
@@ -108,7 +108,7 @@ revisions or content already delivered to a provider.
 For example, the tool input to save an item without activating it is:
 
 ```json
-{"reason":"Record the current interpretation","saveOnly":true,"operations":[{"kind":"create","text":"The user requested a concise answer; the original request remains authoritative."}]}
+{"saveOnly":true,"operations":[{"kind":"create","text":"The user requested a concise answer; the original request remains authoritative."}]}
 ```
 
 Use the returned `itemId` and `revisionId` in `context_state_read` or in a
@@ -259,9 +259,14 @@ excerpts and public artifacts. `sessionState` is an array of exact item
 references. Omitting it keeps the selection; `[]` selects no state. A save-only batch
 leaves selected revisions unchanged.
 
+Each entry in the tool's `artifacts` list takes an `artifactId` and a
+`representation` of `reference` or `text`. For text, an optional `range` specifies
+`offset` and `bytes`. The runtime resolves public artifact metadata after read
+authorization. Omit `artifacts` to keep the current selection or pass `[]` to clear it.
+
 Optional `operations` atomically save and activate the admitted view, replacing
 selected references for touched items with new revisions and removing deleted
-items. Use `saveOnly: true` with only `reason`, `operations` and an optional
+items. Use `saveOnly: true` with `operations` and an optional
 `owner` to save without changing the view. An explicit owner is
 allowed for shared material. For example:
 

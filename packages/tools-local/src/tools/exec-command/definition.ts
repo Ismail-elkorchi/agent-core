@@ -27,7 +27,7 @@ export function createExecCommandTool(
     name: 'exec_command',
     implementationId: 'agent-core.exec-command.v1',
     description:
-      'Run a shell command. If still running, use processId with write_stdin to wait or send input, or stop_process to stop.',
+      'Run a shell command. Prefer focused output over entire files or logs. Use processId with write_stdin to wait or send input, or stop_process to stop.',
     schema: execCommandSchema(ptySupported),
     outputSchema: execCommandOutputSchema,
     buildModelContent: buildProcessContent,

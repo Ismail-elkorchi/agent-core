@@ -1,11 +1,12 @@
-import { parseJsonValue } from '@agent-core/json';
+import { parseJsonValue, type JsonValue } from '@agent-core/json';
 import { grantContextControlTool } from '../context/recovery.js';
-import { defineTool, ToolInputError, ToolRegistry, TOOL_CATALOG_LIMITS, type ToolCatalog, type ToolReference, type ToolExecutionContext, type CompiledToolDefinition, type ToolDefinition, type ToolAuthorizationRequest, type ToolAuthorizationDecision } from '@agent-core/tools';
+import { defaultToolModelContent, defineTool, ToolInputError, ToolRegistry, TOOL_CATALOG_LIMITS, type ToolCatalog, type ToolReference, type ToolExecutionContext, type CompiledToolDefinition, type ToolDefinition, type ToolAuthorizationRequest, type ToolAuthorizationDecision } from '@agent-core/tools';
 import * as z from 'zod';
 
 const catalogControls = new WeakMap<ToolCatalog, readonly CompiledToolDefinition[]>();
 const controls = new WeakMap<ToolDefinition, { readonly catalog: ToolCatalog; readonly mode: 'read' | 'write' }>();
 
+const jsonOutput: z.ZodType<JsonValue> = z.json();
 const id = z.string().min(1).max(1024);
 const reference = z.strictObject({ sourceId: id, toolId: id, revision: id, bindingRevision: id });
 const references = z.array(reference).max(TOOL_CATALOG_LIMITS.selectionReferences);
@@ -31,7 +32,7 @@ export function createToolCatalogTools(options: { readonly catalog: ToolCatalog 
   const tools = [
     defineTool({ name: 'tool_catalog_discover', implementationId: 'agent-core.tool-catalog-discover/2',
       description: 'Find deferred tools by query or list loaded references with target=selection (includes unavailable selections). Repeat the same query and target with cursor for more.',
-      schema: discovery, outputSchema: z.json(),
+      schema: discovery, outputSchema: jsonOutput,
       effectEnvelope: { accesses: [{ mode: 'read', scope: 'tool_catalog' }], lockScopes: [] },
       canonicalizeInput: value => ({ request: value, ownerId: catalog.selection().ownerId }),
       deriveEffects: value => ({ accesses: [{ mode: 'read' as const, scope: scope(value.ownerId) }],
@@ -49,9 +50,9 @@ export function createToolCatalogTools(options: { readonly catalog: ToolCatalog 
       }
     }),
     defineTool({ name: 'tool_catalog_select', implementationId: 'agent-core.tool-catalog-select/2',
-      description: 'Add known local tools with load:[names]. Alternatively replace the selection using discovered references and expectedSelectionRevision ([] clears). Tools require next request admission.',
+      description: 'Add local tools with load:[names]. To replace, use references and expectedSelectionRevision ([] clears). Call newly available tools on the next turn.',
       schema: selectionInput,
-      outputSchema: z.json(),
+      outputSchema: jsonOutput,
       effectEnvelope: { accesses: [{ mode: 'write', scope: 'tool_catalog' }], lockScopes: ['tool_catalog'] },
       canonicalizeInput(value, context) {
         const { ownerId, selection } = catalog.selection();
@@ -80,6 +81,10 @@ export function createToolCatalogTools(options: { readonly catalog: ToolCatalog 
             reconcilerId: 'agent-core.tool-catalog-select/2', authority: resource } };
       },
       async invoke(value, context) { return observeSelection(catalog, value, context); },
+      buildModelContent({ observation }) {
+        if (observation.kind === 'failure') return defaultToolModelContent(observation);
+        return [{ type: 'text', text: observation.summary }];
+      },
       async recover(value, _effect, context) { return { status: 'settled' as const, observation: await observeSelection(catalog, value, context) }; }
     })
   ];
@@ -124,7 +129,7 @@ async function observeSelection(catalog: ToolCatalog, value: { readonly referenc
     operationId: value.operationId, ...(context.signal ? { signal: context.signal } : {}) });
   if (state.ownerId !== value.ownerId) throw new ToolInputError('Tool catalog branch changed during loading.');
   return { kind: 'result' as const, output: parseJsonValue({ status: 'selected', ...state,
-    invocation: 'requires_successor_admission' }), summary: 'Exact tool selection saved for a later admitted request.',
+    invocation: 'requires_successor_admission' }), summary: `Tool selection saved (${String(state.selection.references.length)} selected). Only call tools shown as available.`,
     execution: { state: 'settled' as const }, scope: { resources: [`tool_catalog/${encodeURIComponent(value.ownerId)}`], coverage: 'complete' as const } };
 }
 function operationIdentity(context: ToolExecutionContext): string {

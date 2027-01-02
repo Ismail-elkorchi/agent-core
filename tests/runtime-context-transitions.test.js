@@ -1276,9 +1276,9 @@ test('inspection byte feedback is delivered as structured model-visible invalid 
   const tool = tools.find(item => item.name === 'context_inspect');
   const text = tool.buildModelContent({ observation })[0].text;
   const presented = JSON.parse(text.slice(text.indexOf('\n') + 1));
-  assert.equal(presented.details.requestedMaxBytes, 1);
-  const retried = await inspectTool(f.context, presented.details.retry);
-  assert(Buffer.byteLength(JSON.stringify(retried)) <= presented.details.retry.maxBytes);
+  assert.equal(presented.requestedMaxBytes, 1);
+  const retried = await inspectTool(f.context, presented.retry);
+  assert(Buffer.byteLength(JSON.stringify(retried)) <= presented.retry.maxBytes);
 });
 
 test('inspection reports honest bounds for small and large caller allowances', async t => {

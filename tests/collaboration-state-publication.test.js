@@ -25,7 +25,7 @@ async function fixture(t,kind,role,mode,pause=false) {
   const runs=new AgentRunCoordinator(events,artifacts);
   const provider=collaborationProvider([{
     content:'',terminationReason:'tool_calls',toolCalls:[{id:'save-understanding',type:'function',name:'context_transition',
-      input:{kind:'json',value:{reason:'Retain the interpretation.',...(mode==='saveOnly'?{saveOnly:true}:{}),operations:[{kind:'create',text}]}}}]
+      input:{kind:'json',value:{...(mode==='saveOnly'?{saveOnly:true}:{reason:'Retain the interpretation.'}),operations:[{kind:'create',text}]}}}]
   },{}]);
   provider.profile.capabilities.protocol=conservativeProtocolCapabilities('fixture://state-publication',{
     roles:['system','developer','user','assistant'],contextReset:'fresh_request'

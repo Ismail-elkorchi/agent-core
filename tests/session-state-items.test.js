@@ -274,23 +274,34 @@ test('state-only view changes use lawful append admission and do not demand a pr
   assert.equal((await f.context.sessionState()).items[0].text, 'second view');
 });
 
-test('artifact view selection requires artifact read authorization before any body read', async () => {
+test('context resolves only authorized public artifact IDs and preserves exact selections', async () => {
   const f = await fixture();
-  const artifact = await f.artifacts.store({ label: 'restricted-report', mediaType: 'text/plain', content: Buffer.from('Do not read without permission') });
+  const artifact = await f.artifacts.store({ label: 'report', mediaType: 'text/plain', content: Buffer.from('Report') });
+  const secret = await f.artifacts.storeProtected({ label: 'private', content: Buffer.from('private') });
   const cut = await f.history.capture();
-  let scheduled = 0;
+  const selections = [];
   f.context.bindRuntime({ origin: async () => ({ inference: f.batch('origin', []).inference, capturedHistoryCut: cut }),
-    schedule: async () => { scheduled++; return { requestId: 'unexpected' }; } });
-  let reads = 0;
-  const read = f.artifacts.readVerified.bind(f.artifacts);
-  f.artifacts.readVerified = async ref => { reads++; return read(ref); };
-  const observation = await invokeToolCall(jsonToolCall('context_transition', {
-    reason: 'Try selecting protected-by-policy public report', artifacts: [{ artifact, representation: 'text' }]
-  }, 'denied-artifact'), f.context.toolDefinitions(), { policy: { allowedRisks: ['write'] },
-    invocation: { runId: 'run', turnId: 'turn', requestAttempt: 1, toolBatchId: 'batch', callIndex: 0, toolAttempt: 1 } });
-  assert.equal(observation.kind, 'failure');
-  assert.equal(reads, 0);
-  assert.equal(scheduled, 0);
+    schedule: async request => { selections.push(request.selection.artifacts); return { requestId: 'ok' }; } });
+  const tools = f.context.toolDefinitions();
+  const resolve = f.artifacts.resolve.bind(f.artifacts);
+  let resolutions = 0;
+  f.artifacts.resolve = id => { resolutions++; return resolve(id); };
+  const select = (artifacts, allowedRisks = ['read', 'write']) =>
+    invokeToolCall(jsonToolCall('context_transition', { reason: 'Select report', artifacts }, 'select'), tools, {
+      policy: { allowedRisks },
+      invocation: { runId: 'run', turnId: 'turn', requestAttempt: 1, toolBatchId: 'batch', callIndex: 0, toolAttempt: 1 }
+    });
+  const range = { offset: 1, bytes: 3 };
+  const text = { artifactId: artifact.artifactId, representation: 'text', range };
+  assert.equal((await select([text], ['write'])).output.reason, 'policy');
+  assert.equal(resolutions, 0);
+  assert.equal((await select([{ artifact, representation: 'text' }])).output.reason, 'invalid_arguments');
+  assert.equal((await select([{ ...text, artifactId: secret.artifactId }])).kind, 'failure');
+  assert.equal(selections.length, 0);
+  assert.equal((await select([text, { artifactId: artifact.artifactId, representation: 'reference' }])).kind, 'result');
+  assert.deepEqual(selections[0], [{ artifact, representation: 'text', range }, { artifact, representation: 'reference' }]);
+  assert.equal((await select([])).kind, 'result');
+  assert.deepEqual(selections[1], []);
 });
 
 test('artifact views select explicit text ranges or metadata-only binary references', async () => {
@@ -340,7 +351,7 @@ test('state refusal details identify the conditional conflict and exact limit', 
   const cut = await f.history.capture();
   f.context.bindRuntime({ origin: async () => ({ inference: f.batch('origin', []).inference, capturedHistoryCut: cut }),
     schedule: async () => { throw new Error('Saving cannot schedule a view.'); } });
-  const observation = await invokeToolCall(jsonToolCall('context_transition', { reason: 'Attempt a stale state save', saveOnly: true,
+  const observation = await invokeToolCall(jsonToolCall('context_transition', { saveOnly: true,
     operations: [{ kind: 'replace', itemId: ref.itemId, expectedRevisionId: ref.revisionId, text: 'stale via tool' }] }, 'stale-tool'), f.context.toolDefinitions(),
   { policy: { allowedRisks: ['read', 'write'] }, invocation: { runId: 'run', turnId: 'turn', requestAttempt: 1,
     toolBatchId: 'diagnostic-batch', callIndex: 0, toolAttempt: 1 } });

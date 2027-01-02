@@ -279,6 +279,9 @@ test('loading does not authorize an unadvertised same-batch call; only a success
     }
     if (requests === 2) {
       assert.equal(invokes, 0);
+      const receipt = request.messages.find(item => item.toolCallId === 'load-alpha');
+      assert.match(receipt.content, /1 selected/);
+      assert.doesNotMatch(receipt.content, /ownerId|bindingRevision|requires_successor_admission/);
       assert.equal(request.tools.some(tool => tool.function?.name === 'alpha'), true, JSON.stringify(request));
       return response([call('admitted-alpha', 'alpha')]);
     }

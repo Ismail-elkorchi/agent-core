@@ -220,7 +220,7 @@ test('transactional save and pre-schedule activation rejection are explicit know
   const tools = f.context.toolDefinitions();
   const invocation = { runId: 'test-run', turnId: 'turn', requestAttempt: 1, toolBatchId: 'batch', callIndex: 0, toolAttempt: 1 };
   for (const [id, saveOnly] of [['save-only', true], ['activate', false]]) {
-    const args = { reason: 'Attempt stale replacement', ...(saveOnly ? { saveOnly: true } : {}),
+    const args = { ...(saveOnly ? { saveOnly: true } : { reason: 'Attempt stale replacement' }),
       operations: [{ kind: 'replace', itemId: ref.itemId, expectedRevisionId: 'not-current', text: 'Stale change' }] };
     const observed = await invokeToolCall(jsonToolCall('context_transition', args, id), tools, { invocation, policy: { allowedRisks: ['read', 'write'] } });
     assert.equal(observed.kind, 'failure');
@@ -255,7 +255,7 @@ test('local transition inputs bind dependency ownership and omit unsupported cap
   const operation = { kind: 'create', text: 'Derived', dependencies: [{ itemId, revisionId }] };
   assert(!JSON.stringify(transition.jsonSchema).includes('"readOnly":true'));
   const value = { saveOnly: true, operations: [operation] };
-  for (const invalid of [{ ...value, owner: f.owner }, { ...value, retain: [] }, { saveOnly: true }, { retain: [] }])
+  for (const invalid of [{ ...value, reason: 'ignored' }, { ...value, owner: f.owner }, { ...value, retain: [] }, { saveOnly: true }, { retain: [] }])
     assert.equal(transition.decodeInput({ kind: 'json', value: invalid }).ok, false);
   const result = await invokeToolCall(jsonToolCall('context_transition', value, 'save'), tools, {
     invocation: { runId: 'r', turnId: 't', requestAttempt: 1, toolBatchId: 'b', callIndex: 0, toolAttempt: 1 },

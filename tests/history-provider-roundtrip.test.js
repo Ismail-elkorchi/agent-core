@@ -228,7 +228,8 @@ test('context inspection explains adjusted capacity and does not expose the acco
   assert.equal(presented.accounting.uncertainty.calibrated, false);
   assert.match(presented.accounting.inputTokensMeaning, /uncertainty.headroomRatio/);
   assert.equal(presented.accounting.components, undefined);
-  assert.equal(presented.admission.inputIdentity, compiled.inputIdentity);
+  assert.equal(presented.admission.inputIdentity, undefined);
+  assert.equal(result.output.admission.inputIdentity, compiled.inputIdentity);
   const activation = tools.find(tool => tool.name === 'context_transition');
   assert.match(activation.description, /retain replaces optional original sources/);
   assert.match(activation.description, /Active accepted inputs remain protected/);

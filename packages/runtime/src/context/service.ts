@@ -167,7 +167,7 @@ export class ContextService {
   /** Construct governed context capabilities with this service's owned storage. */
   toolDefinitions({ prefix, reservation }: { prefix?: string; reservation?: import('./recovery.js').OutputReservationPolicy | undefined } = {}) {
     const { materials } = this.options;
-    return contextToolDefinitions({ context: this, shared: !!(materials?.repository && materials.grants),
+    return contextToolDefinitions({ context: this, artifacts: this.options.artifacts, shared: !!(materials?.repository && materials.grants),
       artifactProvenance: !!(materials?.artifactAuthority && materials.authorizeTransfer),
       ...(reservation ? { reservation } : {}), ...(prefix ? { prefix } : {}) });
   }

@@ -8,7 +8,6 @@ import {
   defaultToolModelContent,
   invalidToolInputObservation,
   updateToolObservation,
-  artifactRefSchema,
   artifactScope,
   ToolInputError,
   defineTool,
@@ -20,8 +19,8 @@ import {
 import * as z from 'zod';
 import { historyCutSchema, sourceSchema, sourceExcerptSchema } from '../history/schema.js';
 import { scopedTool, scopePath, invocationIdentity } from '../history/tool-support.js';
-import { contextTransitionRequestSchema } from './schema.js';
-import { hashJson, decodeOwnedArtifactRef, PersistenceConflictError } from '@agent-core/persistence';
+import { contextArtifactRangeSchema, contextTransitionRequestSchema } from './schema.js';
+import { hashJson, type ArtifactRepository, PersistenceConflictError } from '@agent-core/persistence';
 import { sessionStatePageSchema, sessionStateReadSchema, sessionStateSearchSchema, sessionStateOperationSchema, stateOperationInput, sessionStateItemRefSchema, plannedSessionStateRefs } from '../session/session-state.js';
 import type { HistorySourceExcerpt } from '../history/contracts.js';
 import type { ContextService } from './service.js';
@@ -29,6 +28,7 @@ const jsonOutputSchema: z.ZodType<JsonValue> = z.json();
 /** Internal construction receives explicit owned storage, never a public staging capability. */
 export function contextToolDefinitions(options: {
   readonly context: ContextService;
+  readonly artifacts: Pick<ArtifactRepository, 'resolve'>;
   readonly shared: boolean;
   readonly artifactProvenance: boolean;
   readonly reservation?: OutputReservationPolicy;
@@ -40,9 +40,9 @@ export function contextToolDefinitions(options: {
   const ownerField = shared ? { owner: materialOwnerSchema.optional() } : {};
   const sources = z.array(sourceSchema).max(10000).readonly();
   const operationsSchema = z.array(stateOperationInput(shared, options.artifactProvenance)).min(1).max(256).readonly();
-  const reasonSchema = z.string().min(1);
+  const artifactId = z.string().trim().min(1);
   const allUpdates = z.strictObject({
-    reason: reasonSchema, renewal: z.boolean().optional(), retain: sources.optional(),
+    reason: z.string().min(1), renewal: z.boolean().optional(), retain: sources.optional(),
     outputReservation: z.int().min(reservation?.minimum ?? 1).max(reservation?.maximum ?? Number.MAX_SAFE_INTEGER).optional(),
     add: sources.optional(), release: sources.optional(), recentFrom: sourceSchema.optional(),
     excerpts: z.array(sourceExcerptSchema).max(10000).readonly().optional(),
@@ -50,15 +50,14 @@ export function contextToolDefinitions(options: {
     materials: z.array(qualifiedMaterialRefSchema).max(256).readonly().optional(),
     skills: skillSelectionReferencesSchema.optional(),
     artifacts: z.array(z.discriminatedUnion('representation', [
-      z.strictObject({ artifact: artifactRefSchema, representation: z.literal('reference') }),
-      z.strictObject({ artifact: artifactRefSchema, representation: z.literal('text'),
-        range: z.strictObject({ offset: z.int().nonnegative(), bytes: z.int().positive() }).optional() })
+      z.strictObject({ artifactId, representation: z.literal('reference') }),
+      z.strictObject({ artifactId, representation: z.literal('text'),
+        range: contextArtifactRangeSchema.optional() })
     ])).max(10000).readonly().optional(),
-    operations: operationsSchema.optional(),
-    saveOnly: z.literal(false).optional()
+    operations: operationsSchema.optional()
   });
   const saveSchema = z.strictObject({
-    saveOnly: z.literal(true), operations: operationsSchema, reason: reasonSchema.optional(), owner: materialOwnerSchema.optional()
+    saveOnly: z.literal(true), operations: operationsSchema, owner: materialOwnerSchema.optional()
   });
   const updateSchema = z.union([allUpdates.omit({
     ...(!shared && { materials: true }),
@@ -74,7 +73,7 @@ export function contextToolDefinitions(options: {
     const identity = invocationIdentity(planning);
     const sessionOwner = { kind: 'session' as const, sessionId: origin.sessionId, branchId: origin.branchId };
     const makeBatch = (operations: z.output<typeof operationsSchema>) => ({
-      owner: (value.saveOnly ? value.owner : undefined) ?? sessionOwner, idempotencyKey: identity, branchId: origin.branchId,
+      owner: ('saveOnly' in value ? value.owner : undefined) ?? sessionOwner, idempotencyKey: identity, branchId: origin.branchId,
       capturedHistoryCut: origin.capturedHistoryCut, inference: origin.inference,
       operations: operations.map(operation => {
         if (!shared && (operation.kind === 'create' || operation.kind === 'replace') && operation.dependencies)
@@ -83,24 +82,18 @@ export function contextToolDefinitions(options: {
         return sessionStateOperationSchema.parse(operation);
       })
     });
-    if (value.saveOnly) {
+    if ('saveOnly' in value) {
       const batch = makeBatch(value.operations);
       return { mode: 'save' as const, batch, scope: batch.owner.kind === 'scope'
         ? materialScope(batch.owner) : scopePath('session_state', origin.sessionId, origin.branchId) };
     }
-    const { reason, operations, ...view } = value;
-    delete view.saveOnly;
+    const { reason, operations, artifacts, renewal, outputReservation, ...sources } = value;
     const batch = operations && makeBatch(operations);
     const window = await options.context.history.selectedContext(cut);
     const changed = batch && plannedSessionStateRefs(batch);
-    const { artifacts, renewal, outputReservation, ...sources } = view;
-    const selection = await options.context.selectSources(cut, { ...sources, ...(artifacts ? { artifacts: artifacts.map(value => {
-      const ref = decodeOwnedArtifactRef(parseJsonObject(value.artifact));
-      if (ref.visibility !== 'public') throw new Error('Only public artifacts may enter a selected view.');
-      return value.representation === 'reference' ? { artifact: ref, representation: 'reference' as const }
-        : { artifact: ref, representation: 'text' as const, ...(value.range ? { range: value.range } : {}) };
-    }) } : {}) });
-    return { mode: 'activate' as const, reason, cut,
+    // A supplied list replaces retained artifacts. Resolve IDs only after read authorization.
+    const selection = await options.context.selectSources(cut, { ...sources, ...(artifacts ? { artifacts: [] } : {}) });
+    return { mode: 'activate' as const, reason, cut, ...(artifacts ? { artifacts } : {}),
       ...(renewal === undefined ? {} : { renewal }),
       ...(outputReservation === undefined ? {} : { outputReservation }),
       expectedWindowId: window?.windowId ?? null, identity,
@@ -128,6 +121,14 @@ export function contextToolDefinitions(options: {
     if (committed) return { kind: 'result', execution: { state: 'settled' },
       scope: { resources: [scopePath('context', value.cut.sessionId, value.cut.branchId)], coverage: 'complete' },
       summary: 'Context view committed after admission.', output: { status: 'committed', windowId: committed.window.windowId } };
+    const selection = value.selection;
+    const artifacts = [];
+    for (const { artifactId, ...view } of value.artifacts ?? []) {
+      const artifact = await options.artifacts.resolve(artifactId);
+      if (artifact?.artifactId !== artifactId)
+        throw new ToolInputError(`Unknown public artifact: ${artifactId}`);
+      artifacts.push({ artifact, ...view });
+    }
     let staged;
     try { staged = value.batch ? await options.context.stageSessionState(value.batch) : undefined; }
     catch (error) { return stateToolRejection(error, `${prefix}_transition`); }
@@ -139,7 +140,8 @@ export function contextToolDefinitions(options: {
       expectedCut: value.cut, expectedWindowId: value.expectedWindowId, expectedSourceRevision: value.cut.sourceRevision,
       ...(staged ? { sessionState: staged } : {}), idempotencyKey: value.identity,
       reason: value.reason, ...(value.renewal === undefined ? {} : { renewal: value.renewal }),
-      ...(value.outputReservation === undefined ? {} : { outputReservation: value.outputReservation }), selection: value.selection
+      ...(value.outputReservation === undefined ? {} : { outputReservation: value.outputReservation }),
+      selection: value.artifacts ? { ...selection, artifacts } : selection
     }));
     return { kind: 'result', execution: { state: 'settled' },
       scope: { resources: [scopePath('context', value.cut.sessionId, value.cut.branchId)], coverage: 'complete' },
@@ -149,7 +151,7 @@ export function contextToolDefinitions(options: {
   const viewTool = defineTool({
     name: `${prefix}_transition`,
     implementationId: 'agent-core.context-transition.v3',
-    description: `Select exact sources and revisions. View changes require reason. retain replaces optional original sources. Use add/release to edit complete exchanges. Do not combine retain with release or recentFrom. Active accepted inputs remain protected. Conditional operations save and activate touched revisions atomically on admission, removing deleted items. With saveOnly=true supply operations${shared ? " (owner optional)" : ""} to save immediately without changing the view. renewal starts a new provider continuation. ${adjustable ? 'outputReservation sets the requested output allowance. ' : ''}Narrative items are fallible. User corrections take precedence. Retrieve originals for evidence. Unresolved work does not authorize action after unrelated requests.`,
+    description: `Change context with reason. retain replaces optional original sources. Use add/release for whole exchanges. Do not combine retain with release or recentFrom. Active accepted inputs remain protected. Use artifactId for public artifacts. Operations save and activate revisions together. To save without changing context, send only saveOnly:true and operations${shared ? ' (optional owner)' : ''}. renewal starts fresh. ${adjustable ? 'outputReservation sets the output allowance. ' : ''}User corrections override saved notes. Check originals for evidence. Past work does not authorize new actions.`,
     schema: updateSchema,
     outputSchema: jsonOutputSchema,
     effectEnvelope: { accesses: [{ mode: 'read', scope: 'session_state' }, { mode: 'read', scope: 'materials' }, { mode: 'read', scope: 'skills' }, { mode: 'read', scope: 'artifacts' }, { mode: 'write', scope: 'context' }, { mode: 'write', scope: 'session_state' }, { mode: 'write', scope: 'materials' }],
@@ -169,7 +171,9 @@ export function contextToolDefinitions(options: {
           ? [{ mode: 'read' as const, scope: scopePath('session_state', value.cut.sessionId, value.cut.branchId) }] : []),
         ...(value.selection.materials ?? []).map(item => ({ mode: 'read' as const, scope: materialScope(item.owner) })),
         ...(value.selection.skills ?? []).map(item => ({ mode: 'read' as const, scope: `skills/${encodeURIComponent(item.scopeId)}` })),
-        ...(value.selection.artifacts ?? []).map(item => ({ mode: 'read' as const, scope: artifactScope(item.artifact.artifactId) }))];
+        ...(value.artifacts ?? value.selection.artifacts ?? []).map(item => ({
+          mode: 'read' as const, scope: artifactScope('artifactId' in item ? item.artifactId : item.artifact.artifactId)
+        }))];
       return { accesses: [...new Map(accesses.map(access => [`${access.mode}:${access.scope}`, access])).values()], lockScopes: scopes,
         recovery: { kind: 'buffered_mutation' as const, transactionId: value.identity,
           reconcilerId: 'agent-core.context-transition.v3', authority: contextScope } };
@@ -180,7 +184,7 @@ export function contextToolDefinitions(options: {
   const materialScope = (owner: z.output<typeof materialOwnerSchema>) => `materials/${encodeURIComponent(JSON.stringify(owner))}`;
   const materials = options.context.materials, skills = options.context.skills;
   const materialTools = shared ? [
-    scopedTool({ name: `${prefix}_material_scopes`, description: 'Discover only host-granted material scopes with bounded metadata and complete output accounting. Subjects and audiences are separate; no global session directory is exposed.',
+    scopedTool({ name: `${prefix}_material_scopes`, description: 'List available material scopes. Subjects and audiences are separate.',
       schema: sessionStatePageSchema, mode: 'read', root: 'materials',
       canonicalize(value) { return Promise.resolve({ value, scope: 'materials' }); },
       async invoke(value) { return options.context.listMaterialScopes(sessionStatePageSchema.parse(value)); } })
@@ -192,7 +196,7 @@ export function contextToolDefinitions(options: {
     return { value: parseJsonObject({ ...value, owner, cut }), scope: owner.kind === 'session' ? scopePath('session_state', owner.sessionId, owner.branchId) : materialScope(owner) };
   };
   const skillTools = skills ? [
-    scopedTool({ name: `${prefix}_skill_scopes`, description: 'Discover authorized skill source bindings with bounded metadata. Denied source identities are never returned. Does not read packages, activate instructions, install helpers or grant execution permission.',
+    scopedTool({ name: `${prefix}_skill_scopes`, description: 'List available skill sources without activating skills.',
       schema: skillScopeDiscoveryRequestSchema, mode: 'read', root: 'skills',
       canonicalize(value) { return Promise.resolve({ value, scope: 'skills' }); },
       async invoke(value, execution) { return skills.discoverScopes(skillScopeDiscoveryRequestSchema.parse(value), execution.signal); } }),
@@ -214,7 +218,7 @@ export function contextToolDefinitions(options: {
     scopedTool({
       name: `${prefix}_inspect`,
       description:
-        'Inspect selected sources, protected inputs and native dependencies. Pass exact sources to context_transition add/release. maxBytes covers the full page. Continue with cursor. Capacity reflects the last admitted request. Inspect only when needed.',
+        'Inspect selected sources, protected inputs and last request capacity. Use exact source references for add/release. Continue with cursor.',
       schema: contextInspectionSchema,
       mode: 'read',
       root: 'context',
@@ -382,7 +386,7 @@ function inspectionPresentation(result: JsonObject): string {
     : undefined;
   return JSON.stringify({
     admission: admission
-      ? { status: admission.status, inputIdentity: admission.inputIdentity, message: admission.message }
+      ? { status: admission.status, message: admission.message }
       : 'not_yet_recorded',
     capacity: capacitySummary,
     ...(accounting ? {
@@ -392,12 +396,10 @@ function inspectionPresentation(result: JsonObject): string {
         uncertainty: accounting.uncertainty,
         unknownComponents: accounting.unknownComponents,
         outputReservation: accounting.outputReservation,
-        outputReservationSource: accounting.outputReservationSource,
         reasoningReservation: accounting.reasoningReservation,
         reasoningIncludedInOutput: parseJsonObject(accounting.pricingSemantics).reasoningIncludedInOutput,
         limits: accounting.limits,
-        inputTokensMeaning:
-          'inputTokens = ceil(estimatedInputTokens × (1 + uncertainty.headroomRatio)). Provider counts are exact; compatible usage calibrates unchanged prefixes plus estimated additions. Unknowns do not prove overflow; budgeted unknowns require a finite input bound. Reservations use counts/estimates; actual usage settles.'
+        inputTokensMeaning: 'inputTokens includes uncertainty.headroomRatio. Estimates may differ from actual usage.'
       }
     } : {}),
     operational: result.operational,

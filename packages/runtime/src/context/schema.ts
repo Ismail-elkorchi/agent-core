@@ -11,11 +11,12 @@ const publicArtifact = z.unknown().transform(value => {
   if (ref.visibility !== 'public') throw new Error('Only public artifacts may be selected.');
   return ref;
 });
+export const contextArtifactRangeSchema = z.strictObject({
+  offset: z.int().nonnegative(), bytes: z.int().positive()
+}).readonly();
 export const contextArtifactSelectionSchema = z.discriminatedUnion('representation', [
   z.strictObject({ artifact: publicArtifact, representation: z.literal('reference') }).readonly(),
-  z.strictObject({ artifact: publicArtifact, representation: z.literal('text'), range: z.strictObject({
-    offset: z.int().nonnegative(), bytes: z.int().positive()
-  }).readonly().optional() }).readonly()
+  z.strictObject({ artifact: publicArtifact, representation: z.literal('text'), range: contextArtifactRangeSchema.optional() }).readonly()
 ]);
 const sourceSelectionShape = {
   materials: z.array(qualifiedMaterialRefSchema).max(256).readonly().optional(),

@@ -18,7 +18,7 @@ export function createReadArtifactTool(options: ReadArtifactToolOptions) {
   return defineTool({
     name: 'read_artifact',
     implementationId: 'agent-core.read-artifact.v1',
-    description: 'Read a byte range from an artifact produced by this runtime.',
+    description: 'Read a saved result by artifactId. Use offset and byteCount for a range.',
     schema: readArtifactInputSchema,
     outputSchema: readArtifactOutputSchema,
     invocationModes: ['direct', 'programmatic'],
