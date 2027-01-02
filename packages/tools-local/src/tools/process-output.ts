@@ -3,6 +3,9 @@ import { commandOwnerSchema } from '../core/process-records.js';
 
 import { artifactRefSchema } from '@agent-core/tools';
 
+export const afterCursorSchema = z.int().nonnegative().optional()
+  .describe('Omit for new output. Zero replays retained output.');
+
 const streamOutputSchema = z.strictObject({
   segments: z.array(z.string()).readonly(),
   observedBytes: z.int().nonnegative(),

@@ -685,8 +685,8 @@ for (const mode of ['ordinary', 'restart', 'restart without automatic renewal'])
     for (const record of presentations) {
       const content = await resolveToolModelContent(record, f.artifacts);
       const text = content.filter(part => part.type === 'text').map(part => part.text).join('\n');
-      assert.match(text, /Presentation coverage: partial/);
-      assert.match(text, /Original result coverage: complete/);
+      assert.match(text, /Output omitted/);
+      assert.doesNotMatch(text, /Incomplete result/);
       const entry = replayed.find(item => item.callId === record.callId);
       assert.ok(entry);
       assert.deepEqual(await resolveToolModelContent(entry, f.artifacts), content,
@@ -725,7 +725,7 @@ for (const blocker of ['presentation storage', 'minimum protocol metadata']) {
       // Initial per-result preservation succeeds; fail only preservation of an
       // already bounded presentation when the complete batch needs a smaller view.
       if (request.label === 'domain_write-full-model-content' &&
-          new TextDecoder().decode(request.content).includes('Presentation coverage: partial')) {
+          new TextDecoder().decode(request.content).includes('Output omitted')) {
         blockedStores++;
         throw new Error('Presentation preservation unavailable.');
       }

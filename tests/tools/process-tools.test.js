@@ -1484,7 +1484,7 @@ test('process wait guidance defaults to a long interruptible observation', () =>
   assert.equal(input.yieldMs, 30_000);
   assert.equal(input.afterCursor, undefined);
   assert.match(writeStdinTool.description, /wait for output or termination/);
-  assert.match(writeStdinTool.jsonSchema.properties.afterCursor.description, /prior result cursorEnd/);
+  assert.match(writeStdinTool.jsonSchema.properties.afterCursor.description, /Omit for new output/);
   assert.match(writeStdinTool.jsonSchema.properties.yieldMs.description, /Keep the default/);
   for (const yieldMs of [-1, 0.5])
     assert.equal(writeStdinTool.decodeInput({ kind: 'json', value: { processId: 'process', yieldMs } }).ok, false);
@@ -1513,8 +1513,8 @@ test('quiet process waits stay bounded and report no fresh output without claimi
   assert.equal(quiet.output.deadline, started.output.deadline);
   assert.equal(quiet.output.combined.segments.join(''), '');
   const content = writeStdinTool.buildModelContent({ observation: quiet });
-  assert.match(content.map(part => part.text).join('\n'), /No fresh output.*still running/);
-  assert.match(content.map(part => part.text).join('\n'), /default yieldMs/);
+  assert.equal(JSON.parse(content[0].text).status, 'running');
+  assert.match(content.at(-1).text, /No fresh output.*default yieldMs/);
 });
 
 test('long activity waits wake for fresh input output, exit, and owner cancellation', async (t) => {
@@ -2032,7 +2032,18 @@ for (const evict of [false, true]) {
     const fresh = await poll({ yieldMs: 2000 });
     assert.equal(fresh.cursorStart, cursorEnd);
     assert.equal(fresh.combined.segments.join(''), 'second');
-    assert.equal((await poll({})).cursorStart, fresh.cursorEnd);
+    const freshText = writeStdinTool.buildModelContent({ observation: { kind: 'result', output: fresh } });
+    assert.equal(JSON.parse(freshText[0].text).outputCoverage, undefined);
+    assert.equal(freshText[1].text, 'second');
+    const quiet = await invokeToolCall(jsonToolCall('write_stdin', { processId }), tools, context);
+    assert.equal(quiet.output.cursorStart, fresh.cursorEnd);
+    assert.equal(quiet.scope.coverage, 'complete');
+    const parts = writeStdinTool.buildModelContent({ observation: quiet });
+    assert.equal(parts.length, 1);
+    assert.deepEqual(JSON.parse(parts[0].text), { status: 'exited', exitCode: 0 });
+    const stopped = await invokeToolCall(jsonToolCall('stop_process', { processId }), tools, context);
+    assert.equal(stopped.output.cursorStart, fresh.cursorEnd);
+    assert.deepEqual(stopped.output.combined.segments, []);
     assert.equal((await poll({ afterCursor: 0 })).combined.segments.join(''), 'firstsecond');
   });
 }

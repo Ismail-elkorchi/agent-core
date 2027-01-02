@@ -13,7 +13,7 @@ interface CanonicalFindFilesInput extends FindFilesInput {
 export const findFilesTool = defineTool({
   name: 'find_files',
   implementationId: 'agent-core.find-files.v1',
-  description: 'Find rooted files or directories using the common glob and ignore semantics.',
+  description: 'Find files or directories by glob.',
   schema: findFilesInputSchema,
   outputSchema: findFilesOutputSchema,
   invocationModes: ['direct', 'programmatic'],

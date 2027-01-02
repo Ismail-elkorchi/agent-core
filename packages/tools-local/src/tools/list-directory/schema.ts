@@ -2,11 +2,11 @@ import * as z from 'zod';
 
 export const listDirectoryInputSchema = z.strictObject({
   path: z.string().trim().min(1).default('.').meta({ description: 'Directory path. Defaults to the workspace.' }),
-  depth: z.int().min(1).default(1).meta({ description: 'Requested number of directory levels. The host clamps this to its traversal limit.' }),
-  includeHidden: z.boolean().default(false).meta({ description: 'Include paths with hidden segments. Defaults to false.' }),
-  respectGitIgnore: z.boolean().default(true).meta({ description: 'Apply Git ignore rules. Defaults to true.' }),
+  depth: z.int().min(1).default(1).meta({ description: 'Directory levels to list.' }),
+  includeHidden: z.boolean().default(false).meta({ description: 'Include hidden paths.' }),
+  respectGitIgnore: z.boolean().default(true).meta({ description: 'Apply Git ignore rules.' }),
   exclude: z.array(z.string().trim().min(1)).default([]).meta({ description: 'Glob patterns to exclude.' }),
-  resultLimit: z.int().min(1).optional().meta({ description: 'Optional smaller result limit.' }),
+  resultLimit: z.int().min(1).optional(),
   includeMetadata: z.boolean().default(false).meta({ description: 'Include file size and modification time.' })
 });
 

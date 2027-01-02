@@ -5,13 +5,13 @@ const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
 
 export const applyPatchInputSchema = z.strictObject({
   patch: z.string().min(1).meta({
-    description: 'Single patch document. First call shape: {"patch":"*** Begin Patch\\n*** Update File: relative/path.txt\\n@@\\n-old\\n+new\\n*** End Patch"}. Supports Add File, Update File, Delete File, and Move to operations.'
+    description: 'Single patch document. First call shape: {"patch":"*** Begin Patch\\n*** Update File: relative/path.txt\\n@@\\n-old\\n+new\\n*** End Patch"}. Use Add File, Update File, Delete File or Move to.'
   }),
   dryRun: z.boolean().default(false).meta({
-    description: 'Validate and compute resulting hashes/counts without writing files. Defaults to false.'
+    description: 'Preview changes without writing files.'
   }),
   expectedOldSha256: z.record(z.string().trim().min(1), sha256Schema).optional().meta({
-    description: 'Optional preconditions keyed by patch source path. For update, delete, and move operations, the current source file SHA-256 must match when a key is provided.'
+    description: 'Require matching SHA-256 for the specified source paths.'
   })
 });
 

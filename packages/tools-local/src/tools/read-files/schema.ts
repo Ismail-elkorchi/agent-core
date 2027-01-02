@@ -1,6 +1,7 @@
 import * as z from 'zod';
 
 export const readFilesInputSchema = z.strictObject({
+  includeSha256: z.boolean().optional().describe('Return whole-file hashes for edit preconditions.'),
   files: z.array(z.strictObject({
     path: z.string().trim().min(1),
     startLine: z.int().min(1).default(1),

@@ -634,7 +634,7 @@ test('model source selection uses inspected references and drops large adversari
   assert.ok(originals.some(item => item.kind === 'result' && item.output.length > 25000 && item.output.includes('FORGED')));
   const delivered = requests.flatMap(request => request.messages.filter(item => item.toolName === 'background_lookup'));
   assert.ok(delivered.length > 0);
-  assert.ok(delivered.every(item => Buffer.byteLength(item.content) <= 8192 && item.content.includes('Presentation coverage: partial') && item.content.includes('FORGED')));
+  assert.ok(delivered.every(item => Buffer.byteLength(item.content) <= 8192 && item.content.includes('Output omitted') && item.content.includes('FORGED')));
   for (const item of requests.flatMap(request => request.messages.filter(item => item.toolName === 'context_inspect'))) {
     assert.ok(Buffer.byteLength(item.content) <= 8192);
     assert.equal(JSON.parse(item.content).selection.status, 'available');

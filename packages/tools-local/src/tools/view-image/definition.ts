@@ -12,7 +12,7 @@ export const viewImageTool = defineTool({
   name: 'view_image',
   implementationId: 'agent-core.view-image.v1',
   description:
-    'Load a rooted image as model image content without placing a data URL in the event log.',
+    'View an image file.',
   schema: viewImageInputSchema,
   outputSchema: viewImageOutputSchema,
   requirements: {

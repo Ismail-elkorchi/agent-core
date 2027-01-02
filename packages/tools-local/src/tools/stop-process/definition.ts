@@ -3,6 +3,7 @@ import {
   commandExecutor,
   processObservation,
   processOwner,
+  processState,
   processQueryRecovery,
   processOperationRejectedObservation,
   recoverProcessObservation
@@ -15,7 +16,7 @@ import { stopProcessInputSchema, stopProcessOutputSchema } from './schema.js';
 export const stopProcessTool = defineTool({
   name: 'stop_process',
   implementationId: 'agent-core.stop-process.v1',
-  description: 'Idempotently stop a process started by exec_command.',
+  description: 'Stop a running command and return any new output.',
   schema: stopProcessInputSchema,
   outputSchema: stopProcessOutputSchema,
   buildModelContent: buildProcessContent,
@@ -47,9 +48,9 @@ export const stopProcessTool = defineTool({
     let terminationState: 'not_started' | 'active' | 'settled' = 'not_started';
     try {
       const result = await executor.terminate(input.processId, owner, context.observationSignal);
-      terminationState = (result.status === 'running' || result.finalizationPending === true) ? 'active' : 'settled';
+      terminationState = processState(result);
       return processObservation(await executor.query(
-        input.processId, input.outputTokenBudget, 0, input.afterCursor, owner, context.observationSignal
+        input.processId, input.outputTokenBudget, 0, input.afterCursor, owner, context.observationSignal, 'poll'
       ));
     } catch (error) {
       if (error instanceof CommandProcessOperationRejectedError)

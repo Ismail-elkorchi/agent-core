@@ -1,7 +1,6 @@
 import { createProgramResult } from './program-result.js';
 import { ProgramExecutionCoordinator } from './program-execution.js';
 import type { ProgramExecutionHost, RuntimeProgramRunner } from './program-contracts.js';
-import { serializeToolModelContent } from '@agent-core/tools';
 import { issueEffectStartTicket, startExternalEffect } from '@agent-core/effects';
 import { hashJson, type EventRepository } from '@agent-core/persistence';
 import {
@@ -27,6 +26,8 @@ import {
   type ToolEffects,
   type ToolInvocation,
   type ToolInputInspection,
+  serializeToolModelContent,
+  toolModelContentFacts,
   type ToolObservation,
   type ToolPlanningContext,
   type ToolProgress
@@ -1421,7 +1422,9 @@ function minimalToolResultContent(
   toolName: string,
   recordingError: string
 ): string {
-  return `${toolName}: ${original.summary}\nInvocation disposition: ${original.kind}; execution state: ${original.execution?.state ?? 'not established'}. Model result content could not be recorded: ${recordingError.slice(0, 1000)}.`;
+  const facts = toolModelContentFacts({ ...original, scope: { coverage: original.coverage, resources: [] } },
+    { coverage: 'partial', causes: ['recording_failure'] });
+  return `${toolName}: ${original.summary}\n${serializeToolModelContent(facts)} ${recordingError.slice(0, 1000)}`;
 }
 function observationArtifacts(observation: ToolObservation | undefined) {
   return [

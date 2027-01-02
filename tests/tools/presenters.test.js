@@ -5,15 +5,17 @@ import {
   execCommandTool,
   searchTextTool,
   applyPatchTool,
+  editTextTool,
   createExecCommandTool,
   findFilesTool,
+  listDirectoryTool,
   renderLocalToolObservation
 } from '@agent-core/tools-local';
 import { createCommandOutputView, renderCommandOutput, serializeToolModelContent } from '@agent-core/tools';
-function content(tool, output) {
+function content(tool, output, input = {}) {
   return tool.buildModelContent({
-    call: { name: tool.name, input: { kind: 'json', value: {} } },
-    input: {},
+    call: { name: tool.name, input: { kind: 'json', value: input } },
+    input,
     observation: {
       kind: 'result',
       summary: 'Source',
@@ -53,7 +55,10 @@ test('file content preserves large admissible source text and edit preconditions
   assert.equal(renderLocalToolObservation('read_files', { kind: 'result', output }).status, 'warning');
   const parts = content(readFilesTool, output);
   assert.ok(parts.some((part) => part.type === 'text' && part.text === source));
-  assert.match(serializeToolModelContent(parts), /fullFileSha256|nextStartLine/);
+  assert.match(serializeToolModelContent(parts), /"source.ts" lines 12–4011 \(continue at 4012\)/);
+  assert.doesNotMatch(serializeToolModelContent(parts), /Sha256/);
+  const withHash = content(readFilesTool, output, { includeSha256: true });
+  assert.ok(withHash[0].text.endsWith(output.files[0].fullFileSha256));
   assert.match(
     renderLocalToolObservation('read_files', { kind: 'result', output }).details[0].content,
     /12 │ const quotation/
@@ -139,8 +144,7 @@ test('overlapping search context appears once in continuous source passages with
   assert.equal(parts.length, 3);
   assert.equal(parts[2].text, 'before\tα\nneedle α\nneedle β\nafter\r');
   assert.match(parts[1].text, /"a" lines 29-32; match byte ranges by line: 30: 0-6; 31: 0-6/);
-  assert.match(parts[0].text, /"resultCoverage":"partial","countCoverage":"complete"/);
-  assert.match(parts[0].text, /"omittedResultCount":2/);
+  assert.equal(parts[0].text, '2 results omitted.');
   assert.equal(renderLocalToolObservation('search_text', { kind: 'result', output }).status, 'warning');
   const human = renderLocalToolObservation('search_text', { kind: 'result', output }).details[0].content;
   assert.equal(human.split('needle α').length - 1, 1);
@@ -165,11 +169,18 @@ test('disjoint command segments have inline gaps without modifying the authorita
 test('ordinary command success omits control telemetry, while partial output keeps continuation', () => {
   const view = createCommandOutputView({ segments: ['answer'], observedBytes: 6, capturedBytes: 6, startsAtOutputStart: true, endsAtOutputEnd: true });
   const output = { processId: 'p', status: 'exited', exitCode: 0, cursorStart: 0, cursorEnd: 6, stdout: view, stderr: view, combined: view };
-  assert.deepEqual(JSON.parse(content(execCommandTool, output)[0].text), { status: 'exited', exitCode: 0, outputCoverage: 'complete' });
+  assert.deepEqual(JSON.parse(content(execCommandTool, output)[0].text), { status: 'exited', exitCode: 0 });
   const partial = JSON.parse(content(execCommandTool, { ...output, combined: { ...view, startsAtOutputStart: false } })[0].text);
   assert.equal(partial.outputCoverage, 'partial');
   assert.equal(partial.processId, 'p');
   assert.equal(partial.cursorEnd, 6);
+  const clipped = { ...output, cursorStart: 10, cursorEnd: 20,
+    combined: { ...view, startsAtOutputStart: false, observedBytes: 20, omittedBytes: 14 },
+    artifact: { artifactId: 'log', sha256: 'x'.repeat(64) } };
+  const result = JSON.parse(content(execCommandTool, clipped)[0].text);
+  assert.equal(result.outputCoverage, 'partial');
+  assert.equal(result.artifactId, 'log');
+  assert.equal(result.artifact, undefined);
 });
 
 test('mutation presentation lists each file once and keeps dry runs, uncertainty and residue explicit', () => {
@@ -185,10 +196,14 @@ test('mutation presentation lists each file once and keeps dry runs, uncertainty
   applyPatchTool.outputSchema.parse(output);
   const rendered = serializeToolModelContent(content(applyPatchTool, output));
   assert.equal(rendered.split('new.txt').length - 1, 1);
-  assert.match(rendered, /applied; workspace state known/);
-  assert.match(rendered, /newSha256/);
+  assert.equal(rendered, 'Added "new.txt"');
+  const update = { ...output, files: [{ ...output.files[0], operation: 'move', destinationPath: 'moved.txt', exact: false }] };
+  assert.equal(serializeToolModelContent(content(applyPatchTool, update)), 'Moved "new.txt" -> "moved.txt" (non-exact match)');
+  const edit = { ...output, files: [{ path: 'a.js', changed: true, finalState: 'changed',
+    oldSha256: 'a'.repeat(64), newSha256: 'b'.repeat(64), changedRanges: [{ range: {} }] }] };
+  assert.equal(serializeToolModelContent(content(editTextTool, edit)), 'Updated "a.js"');
   assert.doesNotMatch(rendered, /changedPaths|cleanup|wouldCreate/);
-  assert.match(serializeToolModelContent(content(applyPatchTool, { ...output, dryRun: true, applicationStatus: 'dry_run' })), /dry_run[\s\S]*plannedChange/);
+  assert.match(serializeToolModelContent(content(applyPatchTool, { ...output, dryRun: true, applicationStatus: 'dry_run' })), /Dry run[\s\S]*Would add/);
   assert.match(serializeToolModelContent(content(applyPatchTool, { ...output, applicationStatus: 'uncertain', rootState: 'uncertain', transaction: {
     outcome: 'rollback_failed', failure: { action: 'write', path: 'new.txt', message: 'write failed' },
     rollback: { status: 'failed', diagnostics: [], strandedPaths: ['residue.tmp'] }
@@ -226,8 +241,22 @@ test('exploration presentation distinguishes incomplete coverage from legitimate
     ['find_files', { ...list, hostMaximumDepth: 10, patterns: ['**/*'] }]
   ]) {
     assert.equal(renderLocalToolObservation(name, { kind: 'result', output }).status, undefined);
+    const parts = content(name === 'find_files' ? findFilesTool : listDirectoryTool, output);
+    assert.equal(serializeToolModelContent(parts), 'No entries returned.');
     const partial = renderLocalToolObservation(name, { kind: 'result', output: { ...output, coverage: 'partial', causes: ['unreadable'] } });
     assert.equal(partial.status, 'warning');
     assert.match(partial.details[0].content, /unreadable/);
   }
+});
+
+test('mutation failures keep the correction and location without repeating the summary or rejected edits', () => {
+  const failure = { path: 'a.ts', message: 'Ambiguous context', reason: 'ambiguous_context',
+    candidateLines: [4, 8], nextAction: 'Add surrounding context.' };
+  const parts = applyPatchTool.buildModelContent({ observation: {
+    kind: 'failure', summary: 'Patch validation failed. Ambiguous context',
+    output: { reason: 'invalid_arguments', details: { failures: [failure] } }
+  } });
+  const result = serializeToolModelContent(parts);
+  assert.equal(result, 'No files written.\n"a.ts": Ambiguous context\n{"candidateLines":[4,8]}\nAdd surrounding context.');
+  assert.equal(failure.reason, 'ambiguous_context');
 });

@@ -14,7 +14,7 @@ import {
 } from '@agent-core/tools';
 import { clampRequestedLimit, requireLocalToolConfiguration } from '../../core/configuration.js';
 import { buildProcessContent } from '../../core/model-content.js';
-import { processOwner } from '../../core/process-control.js';
+import { processObservation, processOwner } from '../../core/process-control.js';
 import { fileScope, processScope } from '../../core/resources.js';
 import { requireRootedFileAuthority } from '../../core/rooted-files.js';
 import { execCommandOutputSchema, execCommandSchema } from './schema.js';
@@ -27,7 +27,7 @@ export function createExecCommandTool(
     name: 'exec_command',
     implementationId: 'agent-core.exec-command.v1',
     description:
-      'Start one supervised command and observe output for a bounded wait. Running commands return a process handle for later observation, input, or stopping.',
+      'Run a shell command. If still running, use processId with write_stdin to wait or send input, or stop_process to stop.',
     schema: execCommandSchema(ptySupported),
     outputSchema: execCommandOutputSchema,
     buildModelContent: buildProcessContent,
@@ -135,32 +135,7 @@ async function executeCommand(
     });
     throw error;
   }
-  return {
-    kind: 'result' as const,
-    execution: { state: (result.status === 'running' || result.finalizationPending === true) ? ('active' as const) : ('settled' as const) },
-    summary: result.finalizationPending ? 'Process ' + result.processId + ' is ' + result.status + '; terminal receipt finalization is pending.' :
-      result.status === 'running'
-        ? 'Process continues as ' + result.processId + '.'
-        : 'Process ' +
-          result.status +
-          (result.exitCode === undefined ? '' : ' with exit code ' + String(result.exitCode)) +
-          '.',
-    scope: {
-      resources: [processScope(result.processId), fileScope(input.workdir)],
-      coverage: result.combined.omittedBytes > 0 ? ('partial' as const) : ('complete' as const),
-      ...(result.combined.omittedBytes > 0
-        ? {
-            truncated: true,
-            causes: ['output_budget'],
-            omitted: { bytes: result.combined.omittedBytes }
-          }
-        : {})
-    },
-    ...(result.artifact
-      ? { content: [{ type: 'artifact' as const, artifact: result.artifact }] }
-      : {}),
-    output: result
-  };
+  return processObservation(result, fileScope(input.workdir));
 }
 export const execCommandTool = createExecCommandTool();
 interface CommandInput extends Omit<CommandExecutionPlanRequest, 'rootedDirectory'> {

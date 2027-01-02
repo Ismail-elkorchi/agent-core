@@ -9,7 +9,7 @@ export const readFilesTool = defineTool({
   name: 'read_files',
   implementationId: 'agent-core.read-files.v1',
   description:
-    'Read line ranges from one or more rooted text files with complete-file integrity metadata.',
+    'Read text files or selected line ranges.',
   schema: readFilesInputSchema,
   outputSchema: readFilesOutputSchema,
   invocationModes: ['direct', 'programmatic'],

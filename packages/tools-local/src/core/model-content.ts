@@ -1,3 +1,4 @@
+import type { JsonValue } from '@agent-core/json';
 import {
   defaultToolModelContent,
   renderCommandOutput,
@@ -10,6 +11,7 @@ import type { SearchTextOutput } from '../tools/search-text/schema.js';
 import type * as z from 'zod';
 import type { ApplyPatchOutput } from '../tools/apply-patch/schema.js';
 import type { EditTextOutput } from '../tools/edit-text/schema.js';
+import { processState, requestedOutput } from './process-control.js';
 import { searchPassages } from './search-passages.js';
 import type { findFilesOutputSchema } from '../tools/find-files/schema.js';
 import type { listDirectoryOutputSchema } from '../tools/list-directory/schema.js';
@@ -18,6 +20,8 @@ type PathSelectionOutput = z.output<typeof findFilesOutputSchema> | z.output<typ
 
 const text = (value: string): ToolContent => ({ type: 'text', text: value });
 const json = (value: unknown): string => JSON.stringify(value);
+const fileError = (path: string, message: string): string =>
+  !path || message.includes(json(path)) || message.endsWith(': ' + path) ? message : `${json(path)}: ${message}`;
 
 export function ignoredPathHint(count: number, omissions: readonly { cause: string }[]): string | undefined {
   return count === 0 && omissions.some(item => item.cause === 'gitignored')
@@ -29,29 +33,34 @@ export function buildPathSelectionContent({
 }: ToolModelContentRequest<unknown, PathSelectionOutput>): readonly ToolContent[] {
   if (observation.kind === 'failure') return defaultToolModelContent(observation);
   const output: PathSelectionOutput = observation.output;
-  const { entries, ...facts } = output;
-  const hint = ignoredPathHint(entries.length, output.omissions);
+  const { entries, omissions, omissionSamples } = output;
+  const clamped = 'depth' in output && output.depth.effective < output.depth.requested;
+  const unreadable = omissionSamples.filter(item => item.reason === 'unreadable');
+  const hint = ignoredPathHint(entries.length, omissions);
   return [
-    text(json(facts)),
+    ...(clamped ? [text(`Depth limited to ${String(output.depth.effective)}.`)] : []),
+    ...unreadable.map(item => text(`Unreadable: ${json(item.path)}`)),
     ...(hint ? [text(hint)] : []),
-    text(entries.map(({ path, type, ...metadata }) =>
+    text(entries.length ? entries.map(({ path, type, ...metadata }) =>
       `${json(path)} (${type})${Object.keys(metadata).length ? ` ${json(metadata)}` : ''}`
-    ).join('\n'))
+    ).join('\n') : 'No entries returned.')
   ];
 }
 
 export function buildReadFilesContent({
-  observation
+  call, observation
 }: ToolModelContentRequest<unknown, ReadFilesOutput>): readonly ToolContent[] {
   if (observation.kind === 'failure') return defaultToolModelContent(observation);
   const output: ReadFilesOutput = observation.output;
+  const includeSha256 = call.input.kind === 'json' && call.input.value.includeSha256 === true;
   return [
-    text(`Requested file ranges: ${output.coverage}. Returned ${String(output.returnedFiles)} of ${String(output.requestedFiles)}.`),
-    ...(output.failures.length ? [text(json({ failures: output.failures }))] : []),
-    ...output.files.flatMap(({ content, path, startLine, lineCount, nextStartLine, fullFileSha256, eof, truncated }) => [
-      text(json({ path, startLine, lineCount, nextStartLine, fullFileSha256, eof, ...(truncated ? { truncated } : {}) })),
-      text(content)
-    ])
+    ...output.failures.map(file => text(fileError(file.path, file.message))),
+    ...output.files.flatMap(({ content, path, startLine, lineCount, nextStartLine, fullFileSha256 }) => {
+      const range = lineCount ? `lines ${String(startLine)}–${String(startLine + lineCount - 1)}` : 'no lines';
+      const more = nextStartLine ? ` (continue at ${String(nextStartLine)})` : '';
+      const hash = includeSha256 ? ` SHA-256: ${fullFileSha256}` : '';
+      return [text(`${json(path)} ${range}${more}${hash}`), text(content)];
+    })
   ];
 }
 
@@ -71,29 +80,26 @@ export function buildProcessContent({
 }
 
 function processResultContent(output: ProcessOutput): readonly ToolContent[] {
-  const { combined, artifact, originalOutput } = output;
-  const partial = !combined.startsAtOutputStart || !combined.endsAtOutputEnd || combined.omittedBytes > 0;
+  const { artifact, originalOutput } = output;
+  const { view: combined, partial } = requestedOutput(output);
   return [
     text(json({
       status: output.status,
-      ...(output.status === 'running' ? { poll: { tool: 'write_stdin', afterCursor: output.cursorEnd } } : {}),
       ...(output.finalizationPending ? { finalizationPending: true } : {}),
-      ...(output.deadline ? { deadline: output.deadline } : {}),
       ...(output.exitCode === undefined ? {} : { exitCode: output.exitCode }),
       ...(output.signal ? { signal: output.signal } : {}),
       ...(output.diagnostic ? { diagnostic: output.diagnostic } : {}),
-      outputCoverage: partial ? 'partial' : 'complete',
-      ...(output.status === 'running' || output.finalizationPending || partial ? {
-        processId: output.processId, cursorStart: output.cursorStart, cursorEnd: output.cursorEnd
+      ...(partial ? { outputCoverage: 'partial', cursorEnd: output.cursorEnd } : {}),
+      ...(processState(output) === 'active' || partial ? {
+        processId: output.processId
       } : {}),
       ...(output.cursorExpired ? { cursorExpired: true } : {}),
-      ...(partial ? { observedBytes: combined.observedBytes, capturedBytes: combined.capturedBytes, omittedBytes: combined.omittedBytes } : {}),
       ...(originalOutput?.kind === 'unavailable' || (originalOutput?.kind === 'captured' && originalOutput.omittedBytes > 0) ? { originalOutput } : {}),
-      ...(partial && artifact ? { artifact } : {})
+      ...(partial && artifact ? { artifactId: artifact.artifactId } : {})
     })),
     ...(combined.segments.length || combined.observedBytes ? [text(renderCommandOutput(combined))] : []),
     ...(output.status === 'running' && output.cursorStart === output.cursorEnd
-      ? [text('No fresh output, still running. Wait with write_stdin using the default yieldMs.')]
+      ? [text('No fresh output. Wait with write_stdin using the default yieldMs.')]
       : [])
   ];
 }
@@ -103,40 +109,57 @@ export function buildSearchTextContent({
 }: ToolModelContentRequest<unknown, SearchTextOutput>): readonly ToolContent[] {
   if (observation.kind === 'failure') return defaultToolModelContent(observation);
   const output: SearchTextOutput = observation.output;
-  const { mode, results, query, status, resultCoverage, countCoverage, diagnostic,
-    examinedFileCount, matchingFileCount, matchingLineCount, occurrenceCount,
-    omittedResultCount, countsCapped, omittedResultCountIsLowerBound, outputTruncated, perFileOmissions } = output;
-  const facts = text(json({
-    query, status, resultCoverage, countCoverage,
-    examinedFileCount, matchingFileCount, matchingLineCount, occurrenceCount,
-    ...(diagnostic ? { diagnostic } : {}),
-    ...(omittedResultCount > 0 ? { omittedResultCount, omittedResultCountIsLowerBound } : {}),
-    ...(countsCapped ? { countsCapped } : {}),
-    ...(outputTruncated ? { outputTruncated } : {}),
-    ...(perFileOmissions.length ? { perFileOmissions } : {})
-  }));
-  if (mode !== 'matches') return [facts, text(json(results))];
-  return [facts, ...searchPassages(output.results).flatMap((passage) => [text(passage.header), text(passage.text)])];
+  const { status, diagnostic, omittedResultCount, omittedResultCountIsLowerBound } = output;
+  const parts: ToolContent[] = [];
+  const searched = status === 'completed' || status === 'partial';
+  if (diagnostic || !searched) parts.push(text(diagnostic ?? `Search: ${status}`));
+  if (omittedResultCount) parts.push(text(`${omittedResultCountIsLowerBound ? 'At least ' : ''}${String(omittedResultCount)} results omitted.`));
+  if (output.mode === 'count') {
+    if (searched) parts.push(text(observation.summary));
+    for (const item of output.results) parts.push(text(`${json(item.path)}: ${String(item.occurrenceCount)} occurrences on ${String(item.matchingLineCount)} lines`));
+  } else if (output.mode === 'files') {
+    if (output.results.length) parts.push(text(output.results.map(json).join('\n')));
+  } else {
+    for (const passage of searchPassages(output.results)) parts.push(text(passage.header), text(passage.text));
+  }
+  return parts.length ? parts : [text(status === 'completed' ? 'No matches.' : 'No matches returned.')];
 }
 
 export function buildMutationContent<Output extends ApplyPatchOutput | EditTextOutput>({ observation }: ToolModelContentRequest<unknown, Output>): readonly ToolContent[] {
-  if (observation.kind === 'failure') return defaultToolModelContent(observation);
+  if (observation.kind === 'failure') {
+    const failures = observation.output.reason === 'invalid_arguments' ? observation.output.details?.failures : undefined;
+    if (!Array.isArray(failures) || !failures.length) return defaultToolModelContent(observation);
+    const lines = ['No files written.'];
+    for (const failure of failures as readonly JsonValue[]) {
+      if (!failure || typeof failure !== 'object' || !('message' in failure) || typeof failure.message !== 'string')
+        return defaultToolModelContent(observation);
+      const { message, path, nextAction, reason, ...context } = failure;
+      lines.push(fileError(typeof path === 'string' ? path : '', message));
+      if (Object.keys(context).length) lines.push(json(context));
+      if (typeof nextAction === 'string') lines.push(nextAction);
+      else if (reason === 'sha256_mismatch') lines.push('Read the file again with includeSha256=true before retrying.');
+    }
+    return [text(lines.join('\n'))];
+  }
   const output = observation.output;
+  const actions = { add: 'Added', update: 'Updated', delete: 'Deleted', move: 'Moved' };
+  const lines = output.files.map(file => {
+    const patch = 'operation' in file ? file : undefined;
+    const path = json(file.path) + (patch?.destinationPath ? ` -> ${json(patch.destinationPath)}` : '');
+    const warning = patch?.exact === false ? ' (non-exact match)' : '';
+    if (output.dryRun) {
+      const changed = 'plannedChange' in file ? file.plannedChange : file.changed;
+      return changed ? `Would ${patch?.operation ?? 'update'} ${path}${warning}` : `Unchanged ${path}`;
+    }
+    if (file.finalState === 'uncertain') return `Uncertain ${path}`;
+    if (file.finalState === 'unchanged') return `Unchanged ${path}`;
+    return `${patch ? actions[patch.operation] : 'Updated'} ${path}${warning}`;
+  });
+  if (output.dryRun) lines.unshift('Dry run. No files written.');
+  else if (output.rootState === 'uncertain') lines.unshift('Workspace state uncertain. Check affected files before retrying.');
+  else if (output.applicationStatus === 'not_applied') lines.unshift('Changes not applied.');
   return [
-    text(`${output.applicationStatus}; workspace state ${output.rootState}.`),
-    ...output.files.map((file) => text(json('operation' in file ? {
-      path: file.path, operation: file.operation, finalState: file.finalState,
-      ...(file.destinationPath ? { destinationPath: file.destinationPath } : {}),
-      ...(output.dryRun ? { plannedChange: file.plannedChange } : {}),
-      oldSha256: file.oldSha256, newSha256: file.newSha256,
-      additions: file.additions, deletions: file.deletions,
-      ...(file.exact === false ? { exact: false, matchModes: file.matchModes } : {})
-    } : {
-      path: file.path, finalState: file.finalState,
-      ...(output.dryRun ? { plannedChange: file.changed } : {}),
-      oldSha256: file.oldSha256, newSha256: file.newSha256,
-      changedRanges: file.changedRanges
-    }))),
+    text(lines.join('\n') || observation.summary),
     ...(output.transaction && output.transaction.outcome !== 'committed' ? [text(json({ transaction: output.transaction }))] : []),
     ...(output.potentiallyAffectedPaths.length ? [text(json({ potentiallyAffectedPaths: output.potentiallyAffectedPaths }))] : [])
   ];

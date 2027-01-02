@@ -17,7 +17,7 @@ interface CanonicalListDirectoryInput extends ListDirectoryInput {
 export const listDirectoryTool = defineTool({
   name: 'list_directory',
   implementationId: 'agent-core.list-directory.v1',
-  description: 'List a rooted directory as a sorted flat collection with explicit coverage.',
+  description: 'List directory entries in sorted order.',
   schema: listDirectoryInputSchema,
   outputSchema: listDirectoryOutputSchema,
   invocationModes: ['direct', 'programmatic'],

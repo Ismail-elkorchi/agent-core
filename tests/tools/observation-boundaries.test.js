@@ -60,18 +60,19 @@ const partialScope = {
   causes: ['result_limit']
 };
 
+const executionNotices = {
+  active: 'Still running.',
+  unknown: 'Execution uncertain. Check before retrying.',
+  not_started: 'Did not start.'
+};
+
 function assertPartialFacts(text, { presentation = 'complete', kind = 'result', execution = 'settled' } = {}) {
-  assert.match(text, /Original result coverage: partial/);
-  assert.match(text, /"resources":\["source"\]/);
-  assert.match(text, /"filters":\{"pattern":"\*\.txt"\}/);
-  assert.match(text, /"limits":\{"maxFiles":3\}/);
-  assert.match(text, /"omitted":\{"files":7\}/);
-  assert.match(text, /"causes":\["result_limit"\]/);
-  assert.ok(text.includes(`Presentation coverage: ${presentation}.`));
-  const settled = kind === 'result' && execution === 'settled';
-  assert.equal(text.includes(`Invocation disposition: ${kind}; execution state: ${execution}.`), !settled);
-  for (const label of ['Original result coverage:', 'Presentation coverage:', ...(settled ? [] : ['Invocation disposition:'])])
-    assert.equal(text.split(label).length - 1, 1, `${label} is disclosed exactly once`);
+  assert.equal(text.split('Incomplete result (result_limit).').length, 2);
+  assert.doesNotMatch(text, /"resources"|"filters"|"limits"|"omitted"|Invocation disposition/);
+  assert.equal(text.includes('Output omitted'), presentation === 'partial');
+  assert.equal(text.includes('Tool failed.'), kind === 'failure');
+  for (const [state, notice] of Object.entries(executionNotices))
+    assert.equal(text.includes(notice), state === execution);
 }
 
 test('complete settled results preserve the exact selected JSON payload contract', async (t) => {
@@ -118,8 +119,8 @@ test('selected JSON stays first while shared facts survive every formatter and e
           assert.deepEqual(JSON.parse(delivered.split('\n\n', 1)[0]), output);
           if (scope.coverage === 'partial') assertPartialFacts(delivered, { execution: state });
           else if (state !== 'settled') {
-            assert.ok(delivered.includes(`Invocation disposition: result; execution state: ${state}.`));
-            assert.doesNotMatch(delivered, /Presentation coverage: partial/);
+            assert.ok(delivered.includes(executionNotices[state]));
+            assert.doesNotMatch(delivered, /Output omitted/);
           }
           assert.equal((await resolveToolObservation(committed.original)).execution.state, state);
         });
@@ -157,9 +158,9 @@ test('running process presentation keeps control JSON first and discloses active
   assert.equal(formatted, true, 'the actual process formatter must succeed without fallback');
   const delivered = (await store.projectToolObservation(committed)).modelText;
   assert.deepEqual(JSON.parse(delivered.split('\n\n', 1)[0]), {
-    status: 'running', poll: { tool: 'write_stdin', afterCursor: 5 }, outputCoverage: 'complete', processId: 'process-1', cursorStart: 0, cursorEnd: 5
+    status: 'running', processId: 'process-1'
   });
-  assert.match(delivered, /\n\nready\n\nInvocation disposition: result; execution state: active\./);
+  assert.match(delivered, /\n\nready\n\nStill running\./);
   assert.deepEqual((await resolveToolObservation(committed.original)).output, output);
 });
 
@@ -306,7 +307,7 @@ test('storage and formatter failures preserve the actual observation and known l
   assert.match(committed.durableStorageDegraded.message, /disk unavailable/);
   const delivered = serializeToolModelContent(committed.modelContent);
   assertPartialFacts(delivered, { presentation: 'partial', execution: 'unknown' });
-  assert.match(delivered, /Presentation omission causes: \["storage_failure"\]/);
+  assert.match(delivered, /Output omitted \(storage_failure\)/);
   assert.ok(delivered.startsWith('Original source\nDetailed model content is unavailable'));
   assert.doesNotMatch(delivered, /Original result coverage is unavailable/);
 });
@@ -373,9 +374,9 @@ test('image selection discloses unavailable modality and retains original artifa
   assert.equal(record.modelImages.length, 0);
   assert.ok(record.modelContent.some((part) => part.type === 'artifact'));
   assert.match(record.modelText, /image|Image/);
-  assert.match(record.modelText, /Original result coverage: complete/);
-  assert.match(record.modelText, /Presentation coverage: partial/);
-  assert.match(record.modelText, /Presentation omission causes: \["unsupported_modality"\]/);
+  assert.doesNotMatch(record.modelText, /Incomplete result/);
+  assert.match(record.modelText, /Output omitted/);
+  assert.match(record.modelText, /Output omitted \(unsupported_modality\)/);
 });
 
 
@@ -394,9 +395,9 @@ test('bounded delivery preserves the complete selected presentation and authorit
   assert.ok(Buffer.byteLength(delivered) <= 2048);
   assert.equal(delivered.isWellFormed(), true);
   assert.deepEqual(JSON.parse(delivered.split('\n\n', 1)[0]), payload);
-  assert.match(delivered, /Presentation coverage: partial/);
-  assert.match(delivered, /Original result coverage: complete/);
-  assert.match(delivered, /execution state: unknown/);
+  assert.match(delivered, /Output omitted/);
+  assert.doesNotMatch(delivered, /Incomplete result/);
+  assert.match(delivered, /Execution uncertain/);
   assert.deepEqual(committed.modelContent.filter(part => part.type === 'image'), [selected[2]]);
   const presentation = committed.modelContent.find(part => part.type === 'artifact').artifact;
   assert.deepEqual(JSON.parse(new TextDecoder().decode(await artifacts.readVerified(presentation))), selected);
@@ -416,7 +417,7 @@ test('bounded partial results preserve original omissions separately from presen
   const delivered = serializeToolModelContent(committed.modelContent);
   assert.ok(Buffer.byteLength(delivered) <= 2048);
   assertPartialFacts(delivered, { presentation: 'partial' });
-  assert.match(delivered, /Presentation omission causes: \["presentation_limit"\]/);
+  assert.match(delivered, /Output omitted \(presentation_limit\)/);
   const presentation = committed.modelContent.find(part => part.type === 'artifact').artifact;
   assert.deepEqual(JSON.parse(new TextDecoder().decode(await artifacts.readVerified(presentation))), selected);
   assert.deepEqual((await resolveToolObservation(committed.original, artifacts)).scope, partialScope);
@@ -572,4 +573,17 @@ test('ordinary tool output and context controls have independent delivery budget
       assert.match(text, /Delivery limit 8192 bytes/);
     } else assert.ok(text.includes('x'.repeat(12000)));
   }
+});
+
+test('unknown tool failures preserve the rejected input only in the original record', async () => {
+  const rejected = createToolCall({ name: 'unavailable', input: { kind: 'json', value: { data: 'large rejected payload' } } });
+  const value = parseToolObservation(tool, {
+    kind: 'failure', summary: 'Unknown tool: unavailable', scope: { resources: [], coverage: 'partial', causes: ['tool_failure'] },
+    output: { reason: 'unknown_tool', toolCall: rejected }
+  });
+  const committed = await new ObservationStore().commitToolObservation({ turnIndex: 1, call, tool, observation: value });
+  const delivered = serializeToolModelContent(committed.modelContent);
+  assert.match(delivered, /Unknown tool: unavailable/);
+  assert.doesNotMatch(delivered, /rejected payload|tool_failure|unknown_tool/);
+  assert.deepEqual((await resolveToolObservation(committed.original)).output.toolCall, rejected);
 });

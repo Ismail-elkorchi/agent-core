@@ -14,7 +14,7 @@ export const applyPatchTool = defineTool({
   name: 'apply_patch',
   implementationId: 'agent-core.apply-patch.v1',
   description:
-    'Apply one Codex-style text patch transactionally, including add, update, delete, and move operations.',
+    'Add, update, delete or move files in one patch.',
   promptGuide: APPLY_PATCH_PROMPT_GUIDE,
   schema: applyPatchInputSchema,
   outputSchema: applyPatchOutputSchema,

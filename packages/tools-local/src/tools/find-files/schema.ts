@@ -6,7 +6,7 @@ export const findFilesInputSchema = z.strictObject({
   type: z.enum(['file', 'directory', 'any']).default('file'),
   respectGitIgnore: z.boolean().default(true),
   includeHidden: z.boolean().default(false),
-  resultLimit: z.int().min(1).optional().meta({ description: 'Optional smaller result limit.' })
+  resultLimit: z.int().min(1).optional()
 });
 
 export const findFilesOutputSchema = z.strictObject({

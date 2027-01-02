@@ -1,5 +1,6 @@
 import {
   CommandProcessOperationRejectedError,
+  createCommandOutputView,
   isCommandExecution,
   requireToolService,
   type CommandExecution,
@@ -26,19 +27,37 @@ export function processOwner(context: ToolExecutionContext): CommandExecutionOwn
   });
 }
 
-export function processObservation(result: CommandExecutionResult) {
-  const incomplete = result.combined.omittedBytes > 0 || result.cursorExpired === true;
+// Capture counters cover the entire process. Polls request only the suffix after the cursor.
+export function requestedOutput({ combined, cursorStart, cursorEnd, cursorExpired }:
+  Pick<CommandExecutionResult, 'combined' | 'cursorStart' | 'cursorEnd'> & { cursorExpired?: boolean | undefined }) {
+  const observedBytes = cursorEnd - cursorStart;
+  const view = cursorStart && !cursorExpired ? createCommandOutputView({
+    ...combined, observedBytes,
+    startsAtOutputStart: observedBytes <= combined.capturedBytes,
+    endsAtOutputEnd: observedBytes === 0 || combined.endsAtOutputEnd
+  }) : combined;
+  const partial = cursorExpired === true || !view.startsAtOutputStart || !view.endsAtOutputEnd || view.omittedBytes > 0;
+  return { view, partial };
+}
+
+export function processState(result: { status: string; finalizationPending?: boolean | undefined }) {
+  return result.status === 'running' || result.finalizationPending === true ? 'active' as const : 'settled' as const;
+}
+
+export function processObservation(result: CommandExecutionResult, ...resources: string[]) {
+  const { view, partial } = requestedOutput(result);
+  const exit = result.exitCode == null ? '' : ` (exit code ${String(result.exitCode)})`;
   return {
     kind: 'result' as const,
-    execution: { state: (result.status === 'running' || result.finalizationPending === true) ? 'active' as const : 'settled' as const },
-    summary: `Process ${result.processId} is ${result.status}.${result.finalizationPending ? ' Terminal receipt finalization is pending.' : ''}`,
+    execution: { state: processState(result) },
+    summary: `Process ${result.processId} is ${result.status}${exit}.${result.finalizationPending ? ' Terminal receipt finalization is pending.' : ''}`,
     scope: {
-      resources: [processScope(result.processId)],
-      coverage: incomplete ? 'partial' as const : 'complete' as const,
-      ...(incomplete ? {
+      resources: [processScope(result.processId), ...resources],
+      coverage: partial ? 'partial' as const : 'complete' as const,
+      ...(partial ? {
         truncated: true,
         causes: [result.cursorExpired ? 'cursor_expired' : 'output_budget'],
-        omitted: { bytes: result.combined.omittedBytes }
+        omitted: { bytes: view.omittedBytes }
       } : {})
     },
     ...(result.artifact ? { content: [{ type: 'artifact' as const, artifact: result.artifact }] } : {}),
@@ -92,7 +111,7 @@ export async function recoverProcessObservation(
     const result = await commandExecutor(context).query(
       input.processId, input.outputTokenBudget, 0, input.afterCursor, processOwner(context), context.observationSignal
     );
-    return requireTerminal && (result.status === 'running' || result.finalizationPending === true)
+    return requireTerminal && processState(result) === 'active'
       ? { status: 'running' as const }
       : { status: 'settled' as const, observation: processObservation(result) };
   } catch (error) {

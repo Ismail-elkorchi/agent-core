@@ -8,7 +8,7 @@ import { searchTextInputSchema, searchTextOutputSchema } from './schema.js';
 export const searchTextTool = defineTool({
   name: 'search_text',
   implementationId: 'agent-core.search-text.v1',
-  description: 'Search rooted text with ripgrep and report file, line, and occurrence counts.',
+  description: 'Search text by regex or literal. Return matching lines, paths or counts.',
   schema: searchTextInputSchema,
   outputSchema: searchTextOutputSchema,
   invocationModes: ['direct', 'programmatic'],
