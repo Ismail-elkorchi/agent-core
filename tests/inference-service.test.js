@@ -1033,3 +1033,21 @@ for (const mode of ['skip', 'deferred', 'duplicate']) {
     if (mode !== 'duplicate') assert.equal(persisted.uncertain, undefined);
   });
 }
+
+test('request artifacts store a separate source only when compilation changes it', async () => {
+  const repository = new InMemoryInferenceRepository();
+  const artifacts = new InMemoryArtifactRepository();
+  const service = new InferenceService({ provider: fixture(request => response(request)), repository, artifacts });
+  for (const transformed of [false, true]) {
+    const original = input(String(transformed));
+    const logical = { ...original.request, ...(transformed ? { maxOutputTokens: 90 } : {}) };
+    const compiled = await service.compile(logical, profile);
+    await service.invoke({ ...original, compiled, profile });
+    const { invocation } = await repository.load('work', { invocationId: original.invocationId });
+    const record = JSON.parse(new TextDecoder().decode(await artifacts.readVerified(invocation.start.requestRef)));
+    assert.deepEqual(record.logical, logical);
+    assert.equal(Object.hasOwn(record, 'sourceRequest'), transformed);
+    assert.deepEqual(record.sourceRequest ?? record.logical, original.request);
+    assert.equal((await service.invoke(original)).replayed, true);
+  }
+});

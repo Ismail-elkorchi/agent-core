@@ -401,7 +401,8 @@ export class OpenRouterProvider implements ModelProvider {
             fields,
             content,
             responseToolCalls,
-            actualModel
+            actualModel,
+            usage?.reasoningTokens
           ),
           content,
           model: actualModel,
@@ -794,7 +795,8 @@ async function toModelResponse(
       fields,
       content,
       toolCalls,
-      payload.model ?? request.model
+      payload.model ?? request.model,
+      usage?.reasoningTokens
     ),
     content,
     model: payload.model ?? request.model,

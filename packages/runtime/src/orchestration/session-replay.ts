@@ -522,6 +522,7 @@ export async function replaySourceEntries(
       if (!call) continue;
       const toolCall = call.call;
       const modelContent = await resolveToolModelContent(entry, artifacts);
+      const images = await recordedModelImages(modelContent, artifacts);
       record(key, {
         role: 'tool',
         toolName: entry.toolName,
@@ -529,7 +530,7 @@ export async function replaySourceEntries(
         ...(toolCall.id ? { toolCallId: toolCall.id } : {}),
         toolCallType: toolCall.input.kind === 'text' ? 'custom' : 'function',
         content: serializeToolModelContent(modelContent),
-        images: await recordedModelImages(modelContent, artifacts)
+        ...(images.length ? { images } : {})
       });
       toolResults++;
     }

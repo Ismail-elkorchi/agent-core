@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { effectiveCapabilitySnapshotSchema } from '../run/capabilities.js';
 import { captureRequestCapabilities, capturedRequestCapabilities } from './capability-capture.js';
 import { historyCutSchema } from '../history/schema.js';
@@ -752,7 +753,7 @@ export class InferenceService {
   private async sourceFingerprint(
     identity: InferenceIdentity,
     operation: 'generation' | 'native_generation',
-    request: ModelRequest,
+    request: Omit<ModelRequest, 'signal'>,
     stateSelectionId: string | null,
     capturedHistoryCut: HistorySourceCut | undefined,
     outputReservation?: number
@@ -765,7 +766,7 @@ export class InferenceService {
         capturedHistoryCut: capturedHistoryCut === undefined ? null : historyCutSchema.parse(capturedHistoryCut),
         provider: this.options.provider.id,
         implementation: this.options.provider.implementationId,
-        request: recordableSourceRequest(request),
+        request,
         outputReservation: outputReservation ?? null
       })
     ).slice(7);
@@ -790,7 +791,7 @@ export class InferenceService {
       (await this.sourceFingerprint(
         identity,
         operation,
-        input.request,
+        recordableSourceRequest(input.request),
         input.stateSelectionId ?? null,
         input.capturedHistoryCut,
         input.outputReservation
@@ -866,12 +867,13 @@ export class InferenceService {
     } catch (cause) {
       throw new ContextAdmissionError(compiled, cause);
     }
-    const logical = { ...compiled.logicalRequest };
-    delete logical.signal;
+    const sourceRequest = recordableSourceRequest(input.sourceRequest);
+    const logical = compiled.logicalRequest === input.sourceRequest
+      ? sourceRequest : recordableSourceRequest(compiled.logicalRequest);
     const sourceFingerprint = await this.sourceFingerprint(
       identity,
       input.operation,
-      input.sourceRequest,
+      sourceRequest,
       input.stateSelectionId ?? null,
       capturedHistoryCut,
       input.outputReservation
@@ -937,6 +939,7 @@ export class InferenceService {
       }
       const reservation = inferenceReservation(compiled, profile, [limits, ...(scope ? [scope.budget] : [])]);
       assertAdmissionBudgets({ state, reservation, limits, identity, compiled, profile, ...(scope ? { scope } : {}) });
+      // The logical request is also the source unless the adapter transformed it.
       const requestRef = await artifacts.storeProtected({
         label: `inference-${input.operation}-request`,
         mediaType: 'application/json',
@@ -952,7 +955,7 @@ export class InferenceService {
             capturedHistoryCut,
             ...(input.nativeDispatch ? { nativeDispatch: nativeDispatchProvenance(input.nativeDispatch) } : {}),
             logical,
-            sourceRequest: recordableSourceRequest(input.sourceRequest),
+            ...(isDeepStrictEqual(sourceRequest, logical) ? {} : { sourceRequest }),
             profile,
             inputIdentity: compiled.inputIdentity,
             accounting: compiled.accounting,

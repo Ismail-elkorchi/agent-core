@@ -591,3 +591,48 @@ test('an interrupted tool stream cannot dispatch valid argument prefixes', async
       assert.notEqual(event.type, 'tool_call');
   }, error => !error.retryable && error.code === 'malformed_response');
 });
+
+test('plain reasoning mirrors use one replay field and a single uncalibrated token estimate', async () => {
+  const model = 'fixture/plain';
+  const details = [{ type: 'reasoning.text', index: 0, format: 'unknown', text: 'one thought' }];
+  const message = { role: 'assistant', content: 'done', reasoning: 'one thought', reasoning_details: details };
+  const usage = { prompt_tokens: 80, completion_tokens: 18, completion_tokens_details: { reasoning_tokens: 16 } };
+  const provider = new OpenRouterProvider({ apiKey: 'fixture', fetch: withModelCatalog(model, async (_, init) =>
+    JSON.parse(init.body).stream
+      ? sseResponse([{ model, usage, choices: [{ delta: message, finish_reason: 'stop' }] }])
+      : jsonResponse({ model, usage, choices: [{ message, finish_reason: 'stop' }] })) });
+  const { modelOutputToInput, observeModelRequest } = await import('@agent-core/model');
+  const request = { model, messages: [{ role: 'user', content: 'task' }], maxOutputTokens: 100 };
+  const responses = [await provider.complete(request)];
+  for await (const event of provider.stream(request)) if (event.type === 'done') responses.push(event.response);
+  assert.equal(responses.length, 2);
+  for (const answer of responses) {
+    assert.equal(answer.reasoning, message.reasoning);
+    assert.deepEqual(answer.output[0].state.data.fields, { reasoning_details: details });
+    const next = { ...request, messages: [...request.messages, ...modelOutputToInput(answer.output), { role: 'user', content: 'more' }] };
+    const compiled = await provider.compileRequest(next);
+    assert.deepEqual(compiled.body.messages[1], { role: 'assistant', content: 'done', reasoning_details: details });
+    const estimates = compiled.accounting.components.filter(item => item.kind === 'reasoning');
+    assert.deepEqual(estimates.map(item => item.tokens), [16]);
+    const tokenObservation = observeModelRequest(await provider.compileRequest(request), answer);
+    const calibrated = await provider.compileRequest(next, { tokenObservation });
+    assert.equal(calibrated.accounting.method.name, 'provider-usage-prefix');
+    assert.equal(calibrated.accounting.components.some(item => item.kind === 'reasoning'), false);
+  }
+});
+
+test('signed, differing, multipart and prefix-bound reasoning fields remain intact', async () => {
+  const detail = { type: 'reasoning.text', text: 'same', index: 0 };
+  for (const [model, blocks] of [
+    ['fixture/plain', [{ ...detail, signature: 'signed' }]],
+    ['fixture/plain', [{ ...detail, text: 'different' }]],
+    ['fixture/plain', [detail, { ...detail, index: 1 }]],
+    ['anthropic/claude-fable-5.1', [detail]]
+  ]) {
+    const fields = { reasoning: 'same', reasoning_details: blocks };
+    const provider = new OpenRouterProvider({ apiKey: 'fixture', fetch: withModelCatalog(model, async () =>
+      jsonResponse({ model, choices: [{ finish_reason: 'stop', message: { content: 'answer', ...fields } }] })) });
+    const result = await provider.complete({ model, messages: [{ role: 'user', content: 'task' }] });
+    assert.deepEqual(result.output[0].state.data.fields, fields);
+  }
+});

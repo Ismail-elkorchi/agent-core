@@ -2,11 +2,26 @@ import { parseJsonObject, type JsonObject } from '@agent-core/json';
 import {
   createProviderContextState,
   ModelProviderError,
+  RequestTokenEstimator,
   type ModelInputItem,
   type ModelOutputItem,
   type ModelRequest,
   type ModelToolCall
 } from '@agent-core/model';
+
+// A single plain text block may also be mirrored in the legacy string field.
+// Keep structured, signed and prefix-bound payloads intact.
+function replayFields(fields: JsonObject, bound: boolean): JsonObject {
+  const details = fields.reasoning_details;
+  if (bound || typeof fields.reasoning !== 'string' || !Array.isArray(details) || details.length !== 1)
+    return fields;
+  const detail = parseJsonObject(details[0]);
+  if (detail.type !== 'reasoning.text' || detail.text !== fields.reasoning || detail.signature !== undefined)
+    return fields;
+  const replay = { ...fields };
+  delete replay.reasoning;
+  return replay;
+}
 
 export function chatProtocolMessages(
   items: readonly ModelInputItem[],
@@ -76,10 +91,15 @@ export async function chatOutput(
   fields: JsonObject,
   content: string,
   toolCalls: readonly ModelToolCall[],
-  actualModel: string
+  actualModel: string,
+  reasoningTokens?: number
 ): Promise<readonly ModelOutputItem[]> {
   const output: ModelOutputItem[] = [];
-  if (Object.keys(fields).length)
+  if (Object.keys(fields).length) {
+    const bound = chatReasoningPrefixBound(actualModel);
+    // Completion usage estimates replay cost only when the prefix count is unavailable.
+    const estimate = reasoningTokens ?? (typeof fields.reasoning === 'string' && fields.reasoning
+      ? new RequestTokenEstimator().estimateText(fields.reasoning) : undefined);
     output.push({
       type: 'protocol',
       state: await createProviderContextState({
@@ -89,10 +109,12 @@ export async function chatOutput(
         requestId,
         provider: 'openrouter',
         kind: 'chat.reasoning',
-        requiresExactPrefix: chatReasoningPrefixBound(actualModel),
-        data: { fields }
+        requiresExactPrefix: bound,
+        ...(estimate ? { tokenEstimate: estimate } : {}),
+        data: { fields: replayFields(fields, bound) }
       })
     });
+  }
   if (content) output.push({ type: 'text', text: content });
   output.push(...toolCalls.map((toolCall) => ({ type: 'tool_call' as const, toolCall })));
   return output;

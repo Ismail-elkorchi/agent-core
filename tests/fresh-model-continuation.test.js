@@ -613,6 +613,7 @@ test('fresh replay orders fallback calls by recorded callIndex despite concurren
   const calls = f.requests[0].messages.flatMap(message => message.toolCalls ?? []);
   assert.deepEqual(calls.map(call => call.id), ['parallel-0', 'parallel-1']);
   const results = f.requests[0].messages.filter(message => message.role === 'tool');
+  assert.ok(results.every(item => !Object.hasOwn(item, 'images')), 'text replay matches the original message shape');
   assert.deepEqual(new Map(results.map(item => [item.toolCallId, item.content])),
     new Map([['parallel-0', 'Result 0'], ['parallel-1', 'Result 1']]));
   await f.agent.close();
