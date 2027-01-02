@@ -4,6 +4,7 @@ import {
   assertProviderContextCompatible,
   type CompiledModelRequest,
   compileModelRequest,
+  modelPayloadRecord,
   RequestTokenEstimator,
   conservativeProtocolCapabilities,
   createProviderContextState,
@@ -982,7 +983,7 @@ function ollamaPayloadPaths(body: Record<string, unknown>): readonly (readonly (
   const paths: (string | number)[][] = [];
   if (!Array.isArray(body.messages)) return paths;
   for (const [index, raw] of (body.messages as unknown[]).entries()) {
-    const message = parseJsonObject(raw);
+    const message = modelPayloadRecord(raw);
     if (message.images !== undefined) paths.push(['messages', index, 'images']);
     if (message.role === 'assistant' && message.thinking !== undefined)
       paths.push(['messages', index, 'thinking']);

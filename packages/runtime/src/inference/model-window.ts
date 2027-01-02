@@ -353,7 +353,7 @@ function assertImagesAdmitted(
     bytes > limits.maxBytes ||
     tokens > limits.maxEstimatedTokens
   )
-    throw new Error(
+    throw new RangeError(
       'context_admission_failed: selected images exceed the admitted count, byte or token limit.'
     );
 }

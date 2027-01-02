@@ -228,7 +228,7 @@ function toolImageRequest(model) {
     messages: [
       { role: 'user', content: 'Inspect the image.' },
       { role: 'assistant', content: '', toolCalls: [{ id: 'image-call', name: 'view_image', type: 'function', input: { kind: 'json', value: { path: 'image.png' } } }] },
-      { role: 'tool', content: 'Loaded image image.png.', toolName: 'view_image', toolCallId: 'image-call', toolCallType: 'function', images: [{ type: 'base64', data: 'iVBORw0KGgo=', mediaType: 'image/png', detail: 'original' }] }
+      { role: 'tool', content: 'Loaded image image.png.', toolName: 'view_image', toolCallId: 'image-call', toolCallType: 'function', images: [{ type: 'base64', data: Buffer.alloc(1_107_193).toString('base64'), mediaType: 'image/png', detail: 'original' }] }
     ]
   };
 }

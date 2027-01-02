@@ -1434,6 +1434,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** Inspect adapter-built payloads before compileModelRequest validates the complete body.
+ * Recursively parsing each container here would apply generic string limits to encoded media. */
+export function modelPayloadRecord(value: unknown): Record<string, unknown> {
+  if (!isRecord(value)) throw new TypeError('Expected a model payload object.');
+  return value;
+}
+
 export function parseModelInputItem(value: unknown): ModelInputItem {
   return decodeMessage(value, 0);
 }

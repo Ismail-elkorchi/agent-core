@@ -6,6 +6,7 @@ import {
   assertModelRequestSupported,
   assertProviderContextCompatible,
   compileModelRequest,
+  modelPayloadRecord,
   conservativeProtocolCapabilities,
   createProviderContextState,
   modelOutputToInput,
@@ -735,7 +736,7 @@ function claudePayloadPaths(
   const visit = (value: unknown, path: (string | number)[]): void => {
     if (!Array.isArray(value)) return;
     for (const [index, raw] of (value as unknown[]).entries()) {
-      const block = parseJsonObject(raw);
+      const block = modelPayloadRecord(raw);
       if (
         block.type === 'thinking' ||
         block.type === 'redacted_thinking'
@@ -747,6 +748,6 @@ function claudePayloadPaths(
     }
   };
   for (const [index, raw] of (body.messages as unknown[]).entries())
-    visit(parseJsonObject(raw).content, ['messages', index, 'content']);
+    visit(modelPayloadRecord(raw).content, ['messages', index, 'content']);
   return paths;
 }

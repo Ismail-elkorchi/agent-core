@@ -278,14 +278,19 @@ export class ObservationStore {
     ]) };
   }
 
+  private async selectedContent(committed: CommittedToolObservation): Promise<readonly ToolContent[]> {
+    return committed.modelContentRef
+      ? resolveToolModelContent({ modelContentRef: committed.modelContentRef }, this.artifacts)
+      : committed.modelContent;
+  }
+
   /** Select a smaller derived delivery without changing the settled observation. */
   async resizeToolObservation(
     committed: CommittedToolObservation,
     maxBytes: number
   ): Promise<CommittedToolObservation> {
     if (!this.artifacts || !committed.durableObservation) return committed;
-    const selected = committed.modelContentRef
-      ? await resolveToolModelContent({ modelContentRef: committed.modelContentRef }, this.artifacts) : committed.modelContent;
+    const selected = await this.selectedContent(committed);
     if (Buffer.byteLength(serializeToolModelContent(selected)) <= maxBytes) return committed;
     try {
       const artifact = this.resizedPresentationArtifacts.get(committed);
@@ -304,11 +309,21 @@ export class ObservationStore {
     }
   }
 
+  async referenceToolImages(committed: CommittedToolObservation): Promise<CommittedToolObservation> {
+    const content = await this.selectedContent(committed);
+    if (!content.some(part => part.type === 'image')) return committed;
+    const rest = { ...committed };
+    delete rest.modelContentRef;
+    return Object.freeze({ ...rest, modelContent: decodeToolContent([
+      ...content.map(part => part.type === 'image' ? { type: 'artifact', artifact: part.artifact } : part),
+      { type: 'text', text: 'Image delivery failed. Images are referenced as artifacts. Request a smaller image to inspect it.' }
+    ]) });
+  }
+
   async projectToolObservation(
     committed: CommittedToolObservation
   ): Promise<ToolObservationRecord> {
-    const modelContent = committed.modelContentRef
-      ? await resolveToolModelContent({ modelContentRef: committed.modelContentRef }, this.artifacts) : committed.modelContent;
+    const modelContent = await this.selectedContent(committed);
     const imageParts = modelContent.filter((part) => part.type === 'image');
     const modelImages = await Promise.all(
       imageParts.map(async (part): Promise<ModelImage> => {

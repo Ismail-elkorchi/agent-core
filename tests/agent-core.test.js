@@ -3377,3 +3377,12 @@ test('completed invalid arguments allow one generation retry after text without 
   assert.equal(result.terminationReason, 'malformed_response');
   assert.equal((await eventsFor(events, result.runId)).some(event => event.type === 'tool.started'), false);
 });
+
+test('near-total reasoning usage reports both token counts', async () => {
+  const { agent } = await harness({ withoutSession: true, script: [response('output_limit', '', {
+    reasoning: 'opaque', usage: { promptTokens: 10, completionTokens: 20, totalTokens: 30, reasoningTokens: 19 }
+  })] });
+  const result = ended(await agent.run({ task: 'build' }).result);
+  assert.equal(result.terminationReason, 'model_output_limit');
+  assert.match(result.errorMessage, /Reasoning used 19 of 20/);
+});

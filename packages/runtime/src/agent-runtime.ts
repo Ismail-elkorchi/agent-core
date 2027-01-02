@@ -1933,9 +1933,12 @@ export class AgentRuntime {
           if (activeModelOutput.status === 'absent') {
             if (response.terminationReason === 'output_limit') {
               const usage = response.usage;
-              const exhausted = usage && usage.completionTokens > 0 && usage.reasoningTokens === usage.completionTokens;
+              const reasoning = usage?.reasoningTokens ?? 0;
+              const total = usage?.completionTokens ?? 0;
+              const details = reasoning === total ? `all ${String(total)}` : `${String(reasoning)} of ${String(total)}`;
               return failedDecision('model_output_limit', activeModelOutput,
-                (exhausted ? `Reasoning used all ${String(usage.completionTokens)} completion tokens.`
+                (reasoning > 0 && total > 0
+                  ? `Reasoning used ${details} completion tokens. No answer or tool call was produced before the output limit.`
                   : 'Generation reached the output limit before producing visible output or a tool call.') +
                 ' Increase the output allowance or retry with a smaller task.', turnIndex, response);
             }
@@ -2116,7 +2119,7 @@ export class AgentRuntime {
           providerWork(runtime.run.state(), phase.identity).stage === 'consumed',
         selectPresentations: (phase: AgentToolPhase, observations: readonly {
           readonly callIndex: number; readonly committed: CommittedToolObservation; readonly published: boolean;
-        }[]) => this.selectToolPresentations(runtime, phase, observations, observationStore)
+        }[]) => this.selectToolPresentations(runtime, phase, observations, observationStore, modelWindow)
       } : {}),
       ...(this.options.repositories.session ? { session: this.options.repositories.session } : {}),
       state: () => runtime.run.state(),
@@ -2159,7 +2162,8 @@ export class AgentRuntime {
     runtime: RunExecutionRuntime,
     phase: AgentToolPhase,
     observations: readonly { readonly callIndex: number; readonly committed: CommittedToolObservation; readonly published: boolean }[],
-    store: ObservationStore
+    store: ObservationStore,
+    modelWindow: ModelWindow
   ): Promise<readonly CommittedToolObservation[]> {
     const source = providerWork(runtime.run.state(), phase.identity);
     if (source.stage !== 'consumed') return observations.map(item => item.committed);
@@ -2173,13 +2177,13 @@ export class AgentRuntime {
       throw new ContextContinuityError('unsupported', 'A settled tool batch lacks a complete recorded result for every original call; its protocol cannot be reconstructed for context recovery.');
     const settled = await this.readProviderSettlement(runtime.runId, source.effect.intent.effectId, source.responseId, source.settlementReference);
     if (settled?.event.type !== 'provider.attempt.settled') throw new Error('Tool batch source response is unavailable.');
-    const original = observations.map(item => item.committed);
-    let selected: readonly CommittedToolObservation[] = original;
+    let original = observations.map(item => item.committed);
     let failure: ContextAdmissionError | undefined;
-    for (const maxBytes of [undefined, 4096, 2048, 1024, 0]) {
-      if (maxBytes !== undefined)
-        selected = await Promise.all(original.map(async (item, index) => observations[index]?.published
-          ? item : store.resizeToolObservation(item, maxBytes)));
+    const budgets = [undefined, 4096, 2048, 1024, 0];
+    while (budgets.length) {
+      const maxBytes = budgets.shift();
+      const selected = maxBytes === undefined ? original : await Promise.all(original.map(async (item, index) =>
+        observations[index]?.published ? item : store.resizeToolObservation(item, maxBytes)));
       const results = await Promise.all(selected.map(item => store.projectToolObservation(item)));
       const logical: ModelRequest = { ...admitted.request, messages: [
         ...admitted.request.messages,
@@ -2189,16 +2193,29 @@ export class AgentRuntime {
           ...(item.call.id ? { toolCallId: item.call.id } : {}),
           ...(item.modelImages.length ? { images: item.modelImages } : {}) }))
       ] };
-      const compiled = await this.requestAdmission.compile(logical, snapshot.profile, admitted.outputReservation, admitted.presentation);
-      const probe = await this.assembleContextRecovery({ runId: runtime.runId, input: runtime.input, snapshot,
-        signal: runtime.signal, run: runtime.run }, new ContextAdmissionError(compiled,
-        new Error('Settled tool presentations must leave an admissible context-management request.')), runtime.append, true);
       try {
+        modelWindow.assertImagesAdmitted(logical.messages, snapshot.profile);
+        const compiled = await this.requestAdmission.compile(logical, snapshot.profile, admitted.outputReservation, admitted.presentation);
+        const probe = await this.assembleContextRecovery({ runId: runtime.runId, input: runtime.input, snapshot,
+          signal: runtime.signal, run: runtime.run }, new ContextAdmissionError(compiled,
+          new Error('Settled tool presentations must leave an admissible context-management request.')), runtime.append, true);
         await this.requestAdmission.admit(probe.assembly.compiled, snapshot.profile);
         return selected;
       } catch (error) {
-        if (!(error instanceof ContextAdmissionError)) throw error;
-        failure = error;
+        if (error instanceof ContextAdmissionError) {
+          failure = error;
+          if (budgets.length) continue;
+        } else if (!(error instanceof RangeError || error instanceof TypeError || error instanceof ModelContractError)) {
+          throw error;
+        }
+        // Retry preparation once with references. Never replay a tool or rewrite a published result.
+        if (!results.some((item, index) => item.modelImages.length && !observations[index]?.published)) {
+          if (error instanceof ContextAdmissionError) break;
+          throw error;
+        }
+        original = await Promise.all(original.map(async (item, index) =>
+          observations[index]?.published ? item : store.referenceToolImages(item)));
+        budgets.unshift(maxBytes);
       }
     }
     if (!failure) throw new Error('Tool presentation admission did not produce a candidate.');

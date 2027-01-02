@@ -4,6 +4,7 @@ import {
   assertModelRequestSupported,
   assertProviderContextCompatible,
   compileModelRequest,
+  modelPayloadRecord,
   conservativeProtocolCapabilities,
   ModelContractError,
   ModelProviderError,
@@ -1283,13 +1284,13 @@ function chatPayloadPaths(body: Record<string, unknown>): readonly (readonly (st
   const paths: (string | number)[][] = [];
   if (!Array.isArray(body.messages)) return paths;
   for (const [index, raw] of (body.messages as unknown[]).entries()) {
-    const message = parseJsonObject(raw);
+    const message = modelPayloadRecord(raw);
     if (message.role === 'assistant')
       for (const key of ['reasoning', 'reasoning_content', 'reasoning_details'])
         if (message[key] !== undefined) paths.push(['messages', index, key]);
     if (!Array.isArray(message.content)) continue;
-    for (const [partIndex, rawPart] of message.content.entries()) {
-      const part = parseJsonObject(rawPart);
+    for (const [partIndex, rawPart] of (message.content as unknown[]).entries()) {
+      const part = modelPayloadRecord(rawPart);
       if (part.type === 'image_url') paths.push(['messages', index, 'content', partIndex, 'image_url']);
     }
   }

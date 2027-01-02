@@ -1005,3 +1005,40 @@ test('an explicit reservation range initializes at its maximum below the configu
   assert.equal(result.terminal?.executionStatus, 'completed', JSON.stringify(result));
   assert.equal(f.requests.at(-1).maxOutputTokens, 256);
 });
+
+test('an oversized image becomes an artifact reference without repeating the tool', async () => {
+  const f = await fixture({ sourceBytes: 20, targetCapacity: 100000, accounting: 'estimated' });
+  const describe = f.provider.describeModel;
+  f.provider.describeModel = async () => {
+    const profile = await describe();
+    profile.modalities.input.push('image');
+    return profile;
+  };
+  const artifact = await f.artifacts.store({ label: 'shot', mediaType: 'image/png', content: new Uint8Array(128) });
+  let effects = 0;
+  const screenshot = defineTool({
+    name: 'screenshot', implementationId: 'fixture.screenshot@1', description: 'Capture screen',
+    schema: z.strictObject({}), outputSchema: z.string(), canonicalizeInput: input => input,
+    effectEnvelope: { accesses: [{ mode: 'read', scope: 'domain' }], lockScopes: [] },
+    deriveEffects: () => ({ accesses: [{ mode: 'read', scope: 'domain' }], lockScopes: [], recovery: { kind: 'unknown' } }),
+    invoke: async () => {
+      effects++;
+      return { kind: 'result', output: 'captured', summary: 'Captured', scope: { resources: ['domain'], coverage: 'complete' },
+        content: [{ type: 'image', artifact, detail: 'high' }] };
+    }
+  });
+  const options = f.options();
+  let delivered;
+  f.provider.complete = async request => {
+    delivered = request.messages.find(item => item.role === 'tool' && item.toolName === 'screenshot');
+    return delivered ? response() : call('screenshot');
+  };
+  const run = new AgentRuntime({ ...options, tools: [...options.tools, screenshot],
+    limits: { activeImageBytes: 64 } }).run({ runId: 'image-fallback', task: 'Inspect screenshot' });
+  const result = await run.result;
+  assert.equal(result.terminal?.executionStatus, 'completed', JSON.stringify(result));
+  assert.equal(effects, 1);
+  assert.equal(delivered.images, undefined);
+  assert.match(delivered.content, /Image delivery failed/);
+  assert.ok(delivered.content.includes(artifact.artifactId));
+});

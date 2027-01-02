@@ -631,3 +631,26 @@ test('fresh renewal rejects ambiguous duplicate positions in an ID-less provider
   assert.equal(f.requests.length, 0);
   await f.agent.close();
 });
+
+test('an absent unbound chat response stays archived without consuming the next request', async t => {
+  const f = await fixture();
+  t.after(() => f.agent.close());
+  const task = 'Build the requested page';
+  await f.sessions.appendInput(f.session, { runId: 'past', task, instructions: [] });
+  const state = await createProviderContextState({
+    protocolRevision: 'conservative-v1', provider: 'portable', endpoint: 'https://portable.example',
+    request: { model: 'model', messages: [{ role: 'user', content: task }] },
+    requestId: 'r1', kind: 'chat.reasoning', requiresExactPrefix: false, data: { reasoning: 'failed draft' }
+  });
+  const entry = await f.sessions.appendAssistant(f.session, {
+    runId: 'past', identity, content: '', completeness: 'absent', reasoning: 'failed draft',
+    output: [{ type: 'protocol', state }]
+  });
+  const accepted = await f.agent.submit({ task: 'Continue.' });
+  const result = await accepted.completion;
+  assert.equal(result.terminal?.executionStatus, 'completed', JSON.stringify(result));
+  const messages = f.requests.at(-1).messages;
+  assert.ok(messages.some(item => item.content?.includes(task)));
+  assert.doesNotMatch(JSON.stringify(messages), /failed draft/);
+  assert.equal((await f.history.read({ source: sourceRef(f.session.id, entry) })).status, 'available');
+});
